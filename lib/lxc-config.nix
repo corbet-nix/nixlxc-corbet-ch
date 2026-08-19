@@ -1,6 +1,8 @@
 # lib/lxc-config.nix
 #
-# Pure rendering: (name, rootfsPath, initCmd, mounts, idmap, limits, autostart, extraConfig)
+# Pure rendering: a container's facts -- identity (name, arch, rootfsPath, initCmd), storage
+# (mounts, entries), hardware (network, devices, autodev, hooks), confinement (idmap,
+# capsDrop, mountAuto, seccompProfile, apparmorProfile), limits, autostart, extraConfig
 # -> a liblxc container `.config` document, as a plain string. No `config`, no NixOS module
 # system, no derivations -- this file only ever sees plain Nix values, so it is testable in
 # total isolation (see checks/default.nix's "config-render/*" group, which calls it directly
@@ -30,7 +32,13 @@
 { lib }:
 
 let
-  rel = p: lib.removePrefix "/" p;
+  # EVERY leading slash, not one. liblxc mount targets are container-relative, and it skips an
+  # entry whose target is absolute -- silently. `removePrefix "/"` turns "//dev/x" into
+  # "/dev/x", which is still absolute and still silently skipped, so a caller who wrote one
+  # slash too many lost a mount with nothing said. Strip to a fixed point instead.
+  rel = p:
+    let stripped = lib.removePrefix "/" p; in
+    if stripped == p then p else rel stripped;
 
   # A plain recursive bind (not `bind`, to match this family's OWN prior art: a category's
   # `source` may itself hide further mounts nested underneath it -- a ZFS dataset with its own
@@ -67,20 +75,149 @@ let
   # `lxc.service`, see modules/lxc-host/default.nix) at HOST boot -- this module only ever
   # prints the flag; it never calls `lxc-start`/`lxc-stop` itself. See that module's header for
   # why wiring the upstream unit, rather than inventing a bespoke one, is the right call here.
-  autostartLine = autostart: lib.optionalString autostart "lxc.start.auto = 1";
+  # BOTH DIRECTIONS, ALWAYS PRINTED. `0` is liblxc's own default, so omitting it would render the
+  # same behaviour -- and would say something different. A config that states `lxc.start.auto = 0`
+  # records that somebody decided this container does not start with the host; a config that says
+  # nothing records only that nobody wrote a line. For a container deliberately kept out of
+  # autostart those are not the same fact, and the second one invites a future reader to "fix" it.
+  autostartLine = autostart: "lxc.start.auto = ${if autostart then "1" else "0"}";
+
+  # ── A general mount entry ────────────────────────────────────────────────────────────────────
+  # liblxc's own five-field shape: SOURCE TARGET FSTYPE OPTIONS 0 0. `mountLine` above is the
+  # narrow case (a delivered category, always an rbind of a directory); this is the general one,
+  # and it is a separate renderer rather than a generalisation of that one because the two have
+  # genuinely different authorities. A delivered mount's source is RESOLVED from a category name
+  # and its options are this module's choice; an entry here is a fact about the container's
+  # hardware that the caller states outright, and this file has no opinion to add to it.
+  #
+  # The target is container-RELATIVE, exactly as liblxc reads it, and the leading "/" is stripped
+  # rather than rejected so that a caller may write either.
+  # `or` on both optional fields, for the same reason the rest of this file takes plain values:
+  # it is documented as reusable by anything that wants to hand liblxc a container definition, and
+  # a direct caller has no module system applying option defaults on its behalf. The defaults match
+  # the option surface's own, so both callers render identically.
+  entryLine = e:
+    let
+      target = rel e.target;
+      options = e.options or [ "bind" "create=file" ];
+    in
+    # REFUSED, not rendered, because liblxc MISPARSES these rather than rejecting them and a
+    # misparse is silent. An fstab line is delimited by whitespace RUNS, so an empty option
+    # list renders "SOURCE TARGET none  0 0" and the fstype column is read as `0`; a target
+    # that normalises away renders the source into the target column. Both produce a running
+    # container missing a mount it was told to make.
+    if target == "" then
+      throw ("nixlxc: mount entry target ${toString e.target} is the container root; a "
+        + "liblxc mount target is container-relative and must name a path under it.")
+    else if options == [ ] then
+      throw ("nixlxc: mount entry for ${target} has an empty option list; liblxc parses an "
+        + "fstab line on whitespace runs, so an empty options column silently shifts every "
+        + "field after it. State the options (\"bind\", \"defaults\", ...) outright.")
+    else
+      "lxc.mount.entry = ${e.source} ${target} ${e.fsType or "none"} "
+      + "${lib.concatStringsSep "," options} 0 0";
+
+  # ── Network ──────────────────────────────────────────────────────────────────────────────────
+  # Indexed, because liblxc's own key is: several interfaces are `lxc.net.0.*`, `lxc.net.1.*`, and
+  # the number is positional rather than a name. Rendered from list position so a caller never
+  # writes an index, which is the one part of this key nothing can check.
+  netLines = nets:
+    lib.concatStringsSep "\n" (lib.imap0
+      (i: n:
+        let k = key: "lxc.net.${toString i}.${key}"; in
+        lib.concatStringsSep "\n" (
+          # `or` on every optional field, for the reason entryLine states: a direct caller has no
+          # module system applying option defaults on its behalf, and the whole-attrset default at
+          # the argument list only fires when the key is omitted ENTIRELY. Without these, a caller
+          # passing `{ type; link; }` got `attribute 'up' missing` from inside this file.
+          [ "${k "type"} = ${n.type}" ]
+          ++ lib.optional ((n.link or null) != null) "${k "link"} = ${n.link}"
+          ++ lib.optional (n.up or false) "${k "flags"} = up"
+          ++ lib.optional ((n.name or null) != null) "${k "name"} = ${n.name}"
+          ++ lib.optional ((n.hwaddr or null) != null) "${k "hwaddr"} = ${n.hwaddr}"
+        ))
+      nets);
+
+  # ── Devices ──────────────────────────────────────────────────────────────────────────────────
+  # DENY FIRST, THEN ALLOW, and the order is the whole mechanism rather than tidiness: the cgroup2
+  # device filter is evaluated as written, so an allowlist printed before its deny is an allowlist
+  # that never applies. A caller cannot get this wrong from here because the order is not theirs
+  # to choose.
+  deviceLines = devices:
+    lib.concatStringsSep "\n" (
+      lib.optional (devices.denyAll or false) "lxc.cgroup2.devices.deny = a"
+      ++ map (a: "lxc.cgroup2.devices.allow = ${a}") (devices.allow or [ ])
+    );
+
+  # Confinement, both omittable and both meaning something when omitted. liblxc 7.0.0 ships a
+  # seccomp profile for privileged containers in its own `common.conf`; a container that
+  # includes no upstream config and sets neither of these runs with `Seccomp: 0` and no
+  # AppArmor label. That is a valid choice and a bad accident, which is why it is stated.
+  seccompLine = p: lib.optionalString (p != null) "lxc.seccomp.profile = ${p}";
+  apparmorLine = p: lib.optionalString (p != null) "lxc.apparmor.profile = ${p}";
+
+  capLine = caps: lib.optionalString (caps != [ ])
+    "lxc.cap.drop = ${lib.concatStringsSep " " caps}";
+
+  autodevLine = autodev: lib.optionalString autodev "lxc.autodev = 1";
+
+  hookLines = hooks:
+    lib.concatStringsSep "\n" (lib.optional ((hooks.preStart or null) != null)
+      "lxc.hook.pre-start = ${hooks.preStart}");
 in
 {
-  mkContainerConfig = { name, rootfsPath, initCmd, mounts, idmap, limits, autostart, extraConfig }: ''
+  mkContainerConfig =
+    { name
+    , rootfsPath
+    , initCmd
+    , mounts
+    , idmap
+    , limits
+    , autostart
+    , extraConfig
+      # Everything below is a hardware fact about the container rather than a policy this module
+      # holds. Each has a value that renders NOTHING when it is left alone, so a caller that
+      # declares none of them gets byte-for-byte what this renderer produced before they existed.
+    , arch ? "linux64"
+    , network ? [ ]
+    , capsDrop ? [ ]
+    , autodev ? false
+    , hooks ? { preStart = null; }
+    , devices ? { denyAll = false; allow = [ ]; }
+    , entries ? [ ]
+      # Confinement. The defaults are liblxc 7.0.0's own (`share/lxc/config/common.conf`)
+      # for mountAuto, and "state it or you do not have it" for the other two. NOTE this is
+      # the one argument whose default is deliberately NOT what this renderer emitted before
+      # it existed: the previous hardcode was `proc:rw sys:rw cgroup:rw:force`, which a
+      # container inherits only by asking for it now.
+    , mountAuto ? "cgroup:mixed proc:mixed sys:mixed"
+    , seccompProfile ? null
+    , apparmorProfile ? null
+    }: ''
     lxc.uts.name = ${name}
-    lxc.arch = linux64
+    lxc.arch = ${arch}
     lxc.rootfs.path = dir:${rootfsPath}
     lxc.init.cmd = ${initCmd}
 
-    # proc/sys/cgroup delegation -- fixed, not host-specific: any init system this module might
-    # hand a rootfs to needs these to manage its own systemd (or equivalent) slices. Baked in
-    # here rather than left to `extraConfig` because every container this module can define
-    # needs it identically; see modules/containers/README.md.
-    lxc.mount.auto = proc:rw sys:rw cgroup:rw:force
+    ${hookLines hooks}
+
+    ${netLines network}
+
+    ${capLine capsDrop}
+    ${autodevLine autodev}
+
+    # proc/sys/cgroup delegation. `mixed` mounts each read-only and then remounts the subtree
+    # the container legitimately owns (its own cgroup, /proc/sys/net) writable; `rw` hands
+    # over the HOST tree entire. On a PRIVILEGED container -- no idmap, host user namespace
+    # -- `proc:rw` means /proc/sys/kernel/sysrq and /proc/sysrq-trigger are writable from
+    # inside, so a dropped `sys_boot` capability no longer bounds reboot. Declared per
+    # container rather than baked in here, because it is a confinement decision and the
+    # honest place for one is the config a reader greps.
+    lxc.mount.auto = ${mountAuto}
+    ${seccompLine seccompProfile}
+    ${apparmorLine apparmorProfile}
+
+    ${deviceLines devices}
 
     ${idmapLines idmap}
     ${memoryLine limits.memoryMiB}
@@ -88,6 +225,7 @@ in
     ${autostartLine autostart}
 
     ${lib.concatMapStringsSep "\n" mountLine mounts}
+    ${lib.concatMapStringsSep "\n" entryLine entries}
 
     ${extraConfig}
   '';
