@@ -37,8 +37,11 @@ let
   # entry whose target is absolute -- silently. `removePrefix "/"` turns "//dev/x" into
   # "/dev/x", which is still absolute and still silently skipped, so a caller who wrote one
   # slash too many lost a mount with nothing said. Strip to a fixed point instead.
-  rel = p:
-    let stripped = lib.removePrefix "/" p; in
+  rel =
+    p:
+    let
+      stripped = lib.removePrefix "/" p;
+    in
     if stripped == p then p else rel stripped;
 
   # A plain recursive bind (not `bind`, to match this family's OWN prior art: a category's
@@ -52,10 +55,12 @@ let
   # "unprivileged container" shape (matches LXC/LXD's own default subordinate-id convention).
   # Multiple discontiguous ranges are real liblxc capability this first cut does not model;
   # reach for `extraConfig` if a container genuinely needs more than one range.
-  idmapLines = idmap: lib.optionalString (idmap != null) ''
-    lxc.idmap = u 0 ${toString idmap.hostUidBase} ${toString idmap.count}
-    lxc.idmap = g 0 ${toString idmap.hostGidBase} ${toString idmap.count}
-  '';
+  idmapLines =
+    idmap:
+    lib.optionalString (idmap != null) ''
+      lxc.idmap = u 0 ${toString idmap.hostUidBase} ${toString idmap.count}
+      lxc.idmap = g 0 ${toString idmap.hostGidBase} ${toString idmap.count}
+    '';
 
   # cgroup2 CPU bandwidth control is a quota/period pair, both in microseconds. A fixed 100ms
   # period is the kernel's own conventional choice (and what every "N cores" cgroup2 example in
@@ -63,14 +68,18 @@ let
   # worth of CPU time every 100ms", with no second number for a caller to have to reason about.
   cpuPeriodUs = 100000;
 
-  memoryLine = memoryMiB: lib.optionalString (memoryMiB != null)
-    "lxc.cgroup2.memory.max = ${toString (memoryMiB * 1024 * 1024)}";
+  memoryLine =
+    memoryMiB:
+    lib.optionalString (memoryMiB != null)
+      "lxc.cgroup2.memory.max = ${toString (memoryMiB * 1024 * 1024)}";
 
   # Omittable for the same reason memoryLine is: an absent ceiling is a real, valid state (no
   # cgroup limit at all), not a missing value to be guessed. See modules/containers/default.nix
   # on where the ceiling comes from and why this file never defaults it.
-  cpuLine = cpuCores: lib.optionalString (cpuCores != null)
-    "lxc.cgroup2.cpu.max = ${toString (cpuCores * cpuPeriodUs)} ${toString cpuPeriodUs}";
+  cpuLine =
+    cpuCores:
+    lib.optionalString (cpuCores != null)
+      "lxc.cgroup2.cpu.max = ${toString (cpuCores * cpuPeriodUs)} ${toString cpuPeriodUs}";
 
   # `lxc.start.auto` is read by liblxc's own upstream `lxc-autostart` (via the packaged
   # `lxc.service`, see modules/lxc-host/default.nix) at HOST boot -- this module only ever
@@ -97,10 +106,15 @@ let
   # it is documented as reusable by anything that wants to hand liblxc a container definition, and
   # a direct caller has no module system applying option defaults on its behalf. The defaults match
   # the option surface's own, so both callers render identically.
-  entryLine = e:
+  entryLine =
+    e:
     let
       target = rel e.target;
-      options = e.options or [ "bind" "create=file" ];
+      options =
+        e.options or [
+          "bind"
+          "create=file"
+        ];
     in
     # REFUSED, not rendered, because liblxc MISPARSES these rather than rejecting them and a
     # misparse is silent. An fstab line is delimited by whitespace RUNS, so an empty option
@@ -108,12 +122,16 @@ let
     # that normalises away renders the source into the target column. Both produce a running
     # container missing a mount it was told to make.
     if target == "" then
-      throw ("nixlxc: mount entry target ${toString e.target} is the container root; a "
-        + "liblxc mount target is container-relative and must name a path under it.")
+      throw (
+        "nixlxc: mount entry target ${toString e.target} is the container root; a "
+        + "liblxc mount target is container-relative and must name a path under it."
+      )
     else if options == [ ] then
-      throw ("nixlxc: mount entry for ${target} has an empty option list; liblxc parses an "
+      throw (
+        "nixlxc: mount entry for ${target} has an empty option list; liblxc parses an "
         + "fstab line on whitespace runs, so an empty options column silently shifts every "
-        + "field after it. State the options (\"bind\", \"defaults\", ...) outright.")
+        + "field after it. State the options (\"bind\", \"defaults\", ...) outright."
+      )
     else
       "lxc.mount.entry = ${e.source} ${target} ${e.fsType or "none"} "
       + "${lib.concatStringsSep "," options} 0 0";
@@ -122,10 +140,14 @@ let
   # Indexed, because liblxc's own key is: several interfaces are `lxc.net.0.*`, `lxc.net.1.*`, and
   # the number is positional rather than a name. Rendered from list position so a caller never
   # writes an index, which is the one part of this key nothing can check.
-  netLines = nets:
-    lib.concatStringsSep "\n" (lib.imap0
-      (i: n:
-        let k = key: "lxc.net.${toString i}.${key}"; in
+  netLines =
+    nets:
+    lib.concatStringsSep "\n" (
+      lib.imap0 (
+        i: n:
+        let
+          k = key: "lxc.net.${toString i}.${key}";
+        in
         lib.concatStringsSep "\n" (
           # `or` on every optional field, for the reason entryLine states: a direct caller has no
           # module system applying option defaults on its behalf, and the whole-attrset default at
@@ -136,15 +158,17 @@ let
           ++ lib.optional (n.up or false) "${k "flags"} = up"
           ++ lib.optional ((n.name or null) != null) "${k "name"} = ${n.name}"
           ++ lib.optional ((n.hwaddr or null) != null) "${k "hwaddr"} = ${n.hwaddr}"
-        ))
-      nets);
+        )
+      ) nets
+    );
 
   # ── Devices ──────────────────────────────────────────────────────────────────────────────────
   # DENY FIRST, THEN ALLOW, and the order is the whole mechanism rather than tidiness: the cgroup2
   # device filter is evaluated as written, so an allowlist printed before its deny is an allowlist
   # that never applies. A caller cannot get this wrong from here because the order is not theirs
   # to choose.
-  deviceLines = devices:
+  deviceLines =
+    devices:
     lib.concatStringsSep "\n" (
       lib.optional (devices.denyAll or false) "lxc.cgroup2.devices.deny = a"
       ++ map (a: "lxc.cgroup2.devices.allow = ${a}") (devices.allow or [ ])
@@ -157,77 +181,85 @@ let
   seccompLine = p: lib.optionalString (p != null) "lxc.seccomp.profile = ${p}";
   apparmorLine = p: lib.optionalString (p != null) "lxc.apparmor.profile = ${p}";
 
-  capLine = caps: lib.optionalString (caps != [ ])
-    "lxc.cap.drop = ${lib.concatStringsSep " " caps}";
+  capLine = caps: lib.optionalString (caps != [ ]) "lxc.cap.drop = ${lib.concatStringsSep " " caps}";
 
   autodevLine = autodev: lib.optionalString autodev "lxc.autodev = 1";
 
-  hookLines = hooks:
-    lib.concatStringsSep "\n" (lib.optional ((hooks.preStart or null) != null)
-      "lxc.hook.pre-start = ${hooks.preStart}");
+  hookLines =
+    hooks:
+    lib.concatStringsSep "\n" (
+      lib.optional ((hooks.preStart or null) != null) "lxc.hook.pre-start = ${hooks.preStart}"
+    );
 in
 {
   mkContainerConfig =
-    { name
-    , rootfsPath
-    , initCmd
-    , mounts
-    , idmap
-    , limits
-    , autostart
-    , extraConfig
+    {
+      name,
+      rootfsPath,
+      initCmd,
+      mounts,
+      idmap,
+      limits,
+      autostart,
+      extraConfig,
       # Everything below is a hardware fact about the container rather than a policy this module
       # holds. Each has a value that renders NOTHING when it is left alone, so a caller that
       # declares none of them gets byte-for-byte what this renderer produced before they existed.
-    , arch ? "linux64"
-    , network ? [ ]
-    , capsDrop ? [ ]
-    , autodev ? false
-    , hooks ? { preStart = null; }
-    , devices ? { denyAll = false; allow = [ ]; }
-    , entries ? [ ]
+      arch ? "linux64",
+      network ? [ ],
+      capsDrop ? [ ],
+      autodev ? false,
+      hooks ? {
+        preStart = null;
+      },
+      devices ? {
+        denyAll = false;
+        allow = [ ];
+      },
+      entries ? [ ],
       # Confinement. The defaults are liblxc 7.0.0's own (`share/lxc/config/common.conf`)
       # for mountAuto, and "state it or you do not have it" for the other two. NOTE this is
       # the one argument whose default is deliberately NOT what this renderer emitted before
       # it existed: the previous hardcode was `proc:rw sys:rw cgroup:rw:force`, which a
       # container inherits only by asking for it now.
-    , mountAuto ? "cgroup:mixed proc:mixed sys:mixed"
-    , seccompProfile ? null
-    , apparmorProfile ? null
-    }: ''
-    lxc.uts.name = ${name}
-    lxc.arch = ${arch}
-    lxc.rootfs.path = dir:${rootfsPath}
-    lxc.init.cmd = ${initCmd}
+      mountAuto ? "cgroup:mixed proc:mixed sys:mixed",
+      seccompProfile ? null,
+      apparmorProfile ? null,
+    }:
+    ''
+      lxc.uts.name = ${name}
+      lxc.arch = ${arch}
+      lxc.rootfs.path = dir:${rootfsPath}
+      lxc.init.cmd = ${initCmd}
 
-    ${hookLines hooks}
+      ${hookLines hooks}
 
-    ${netLines network}
+      ${netLines network}
 
-    ${capLine capsDrop}
-    ${autodevLine autodev}
+      ${capLine capsDrop}
+      ${autodevLine autodev}
 
-    # proc/sys/cgroup delegation. `mixed` mounts each read-only and then remounts the subtree
-    # the container legitimately owns (its own cgroup, /proc/sys/net) writable; `rw` hands
-    # over the HOST tree entire. On a PRIVILEGED container -- no idmap, host user namespace
-    # -- `proc:rw` means /proc/sys/kernel/sysrq and /proc/sysrq-trigger are writable from
-    # inside, so a dropped `sys_boot` capability no longer bounds reboot. Declared per
-    # container rather than baked in here, because it is a confinement decision and the
-    # honest place for one is the config a reader greps.
-    lxc.mount.auto = ${mountAuto}
-    ${seccompLine seccompProfile}
-    ${apparmorLine apparmorProfile}
+      # proc/sys/cgroup delegation. `mixed` mounts each read-only and then remounts the subtree
+      # the container legitimately owns (its own cgroup, /proc/sys/net) writable; `rw` hands
+      # over the HOST tree entire. On a PRIVILEGED container -- no idmap, host user namespace
+      # -- `proc:rw` means /proc/sys/kernel/sysrq and /proc/sysrq-trigger are writable from
+      # inside, so a dropped `sys_boot` capability no longer bounds reboot. Declared per
+      # container rather than baked in here, because it is a confinement decision and the
+      # honest place for one is the config a reader greps.
+      lxc.mount.auto = ${mountAuto}
+      ${seccompLine seccompProfile}
+      ${apparmorLine apparmorProfile}
 
-    ${deviceLines devices}
+      ${deviceLines devices}
 
-    ${idmapLines idmap}
-    ${memoryLine limits.memoryMiB}
-    ${cpuLine limits.cpuCores}
-    ${autostartLine autostart}
+      ${idmapLines idmap}
+      ${memoryLine limits.memoryMiB}
+      ${cpuLine limits.cpuCores}
+      ${autostartLine autostart}
 
-    ${lib.concatMapStringsSep "\n" mountLine mounts}
-    ${lib.concatMapStringsSep "\n" entryLine entries}
+      ${lib.concatMapStringsSep "\n" mountLine mounts}
+      ${lib.concatMapStringsSep "\n" entryLine entries}
 
-    ${extraConfig}
-  '';
+      ${extraConfig}
+    '';
 }

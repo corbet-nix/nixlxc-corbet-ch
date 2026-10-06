@@ -77,6 +77,13 @@ Concretely, three places this repo could quietly absorb scope, and doesn't:
   `mount = "nfs"` is a fact for a client-side mount module; this repo only ever binds a
   category's already-resolved `source` locally, into a container's own mount namespace.
 
+**Substrate split.** LXC here is one of five peer substrates: nixlxc owns which
+LXC containers exist, their rootfs/idmap/autostart, and each container's own
+mount table. Datasets live in nixstorage, network export in nixshare, uid/gid in
+nixiam; cluster orchestration in nixk3s, kernel-isolated guests in nixvm,
+single-host Podman and docker containers in nixpods and nixdocker. None owns
+another.
+
 ## What ships
 
 - **`lxc-host`** (`nixosModules.lxc-host`) — the LXC host stance: liblxc enabled, the declared
@@ -88,6 +95,58 @@ Concretely, three places this repo could quietly absorb scope, and doesn't:
 - **`lib.mkContainerConfig`** — the pure config-rendering function `containers` is built on,
   exposed for inspection or reuse without a NixOS evaluation (mirrors nixvm exposing its own
   `lib.mkDomainXML`).
+
+## Consumer quickstart
+
+```nix
+# flake.nix
+{
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    nixlxc = {
+      url = "git+https://git.corbet.ch/corbet-nix/nixlxc-corbet-ch.git?allRefs=1";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+  };
+}
+```
+
+```nix
+# configuration.nix
+{ inputs, ... }:
+{
+  imports = [ inputs.nixlxc.nixosModules.default ]; # lxc-host + containers together
+
+  nixlxc.host = {
+    enable = true;
+    containersPath = "/var/lib/nixlxc/containers";
+  };
+
+  nixlxc.containers.example-container = {
+    rootfs.path = "/var/lib/nixlxc/roots/example-container";
+    deliver = [ "media" ]; # a name in nixstorage.delivery.categories -- no-op until that
+                           # module is composed, a build error after (see modules/containers/README.md)
+    autostart = false;
+  };
+}
+```
+
+No `nixstorage`, `nixiam`, or `nixhost` input is required on the consuming side: every
+cross-repo read in `modules/containers` is defensive, so this evaluates standalone. Composing
+the siblings' own modules is what arms the name resolution -- and the refusal when a name does
+not resolve.
+
+## Outputs
+
+| Output | What it is |
+|---|---|
+| `nixosModules.lxc-host` | The LXC host stance: liblxc enabled, the declared `lxcpath`, the upstream autostart pass. |
+| `nixosModules.containers` | Container definitions as data (`modules/containers/`), rendered to real liblxc `.config` documents. Always composed alongside `lxc-host`. |
+| `nixosModules.default` | Both together, for the common case. |
+| `lib.mkContainerConfig` | The pure config-rendering function `containers` is built on -- inspectable without a NixOS evaluation. |
+| `checks.x86_64-linux.eval-tests` | Eval-time composition/render/refusal proofs through real `nixosSystem` (59 checks: host stance, hardware wiring, deliver/idmap resolution in both directions, envelope, fact-wiring). |
+| `checks.x86_64-linux.config-render-tests` | Pure unit tests against `lib/lxc-config.nix` directly, no NixOS eval. |
+| `formatter.x86_64-linux` | `nixfmt-rfc-style`. |
 
 ## Status
 

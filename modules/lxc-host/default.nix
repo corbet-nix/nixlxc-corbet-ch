@@ -49,12 +49,18 @@
 # lxc@<name>` / `systemctl stop lxc@<name>` (the packaged `lxc@.service` template unit), or
 # `lxc-start`/`lxc-stop` directly. Neither this module nor modules/containers ever does either
 # on an operator's behalf.
-{ lib, config, pkgs, ... }:
+{
+  lib,
+  config,
+  pkgs,
+  ...
+}:
 
 let
   cfg = config.nixlxc.host;
 
-  effectiveContainersPath = if cfg.containersPath != null then cfg.containersPath else "/unset-containers-path";
+  effectiveContainersPath =
+    if cfg.containersPath != null then cfg.containersPath else "/unset-containers-path";
 in
 {
   options.nixlxc.host = {

@@ -4,18 +4,30 @@
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
-  # Deliberately NO nixstorage or nixiam input, in either direction -- not even for `checks`.
-  # nixlxc.containers.<name>.deliver/.idmap.base are resolved defensively
-  # (`config.nixstorage.delivery.categories or { }` / `config.nixiam.posix.identities or { }`),
-  # exactly as nixvault reads `config.nixstorage.disks or { }` with zero flake dependency on
-  # nixstorage at all. `checks/stub-modules.nix` declares small, self-contained stand-in
-  # options matching just the shape this repo actually reads, so the "declared" branch of both
-  # defensive reads is exercised for real without this repo depending on either sibling
-  # project's own release state -- see that file's own header for why a real flake input was
-  # deliberately avoided here, even though nixstorage's own checks DO pull in nixiam that way.
-  #
+  # `nixstorage` + `nixiam`: checks-only inputs. This repo's modules read
+  # `nixstorage.delivery.categories` / `nixiam.posix.identities` defensively
+  # (see modules/containers's probes) and a consumer importing
+  # `nixosModules.containers` never needs either sibling composed -- so neither
+  # is a runtime dependency of this flake's modules. They ARE composed in
+  # `checks` (below), where the real sibling modules replace the former
+  # positive stubs (see checks/stub-modules.nix's header): the resolution and
+  # gating logic is proven against the real option shapes rather than a
+  # hand-kept copy that could drift -- the same precedent as nixstorage's own
+  # `checks/default.nix` composing the real nixiam flake for its reconciler
+  # tests. Canonical sibling form: a `git+https` URL with `allRefs=1` and
+  # `inputs.nixpkgs.follows`, exactly as `nixhost` below.
+  inputs.nixstorage = {
+    url = "git+https://git.corbet.ch/corbet-nix/nixstorage-corbet-ch.git?allRefs=1";
+    inputs.nixpkgs.follows = "nixpkgs";
+  };
+
+  inputs.nixiam = {
+    url = "git+https://git.corbet.ch/corbet-nix/nixiam-corbet-ch.git?allRefs=1";
+    inputs.nixpkgs.follows = "nixpkgs";
+  };
+
   # nixhost IS an input, for exactly one thing: `lib.probeFact`/`lib.collectProbes`
-  # (github:corbet-nix/nixhost-corbet-ch, `lib/facts.nix`) -- the shared, plain-function fix for
+  # (git+https://git.corbet.ch/corbet-nix/nixhost-corbet-ch.git, `lib/facts.nix`) -- the shared, plain-function fix for
   # the cross-namespace defensive-read defect class this module's own `nixstorageCategoriesProbe`/
   # `nixiamPosixProbe`/`nixhostEnvironmentsProbe` all lean on (see nixhost's own `lib/facts.nix`
   # header). One recipe, not a second copy -- the same fix nixvault/nixnas apply to their own
@@ -32,7 +44,14 @@
     inputs.nixpkgs.follows = "nixpkgs";
   };
 
-  outputs = { self, nixpkgs, nixhost }:
+  outputs =
+    {
+      self,
+      nixpkgs,
+      nixhost,
+      nixstorage,
+      nixiam,
+    }:
     let
       lib = nixpkgs.lib;
       # ONLY THE SYSTEM THESE CHECKS CAN GENUINELY BE EVALUATED ON. The eval tests build real
@@ -66,20 +85,36 @@
         inherit (nixhost.lib) probeFact collectProbes;
       };
 
-      nixosModules.default = { imports = [ self.nixosModules.lxc-host self.nixosModules.containers ]; };
+      nixosModules.default = {
+        imports = [
+          self.nixosModules.lxc-host
+          self.nixosModules.containers
+        ];
+      };
 
       # The pure config-rendering function, exposed so a consumer can inspect or unit-test it
       # without composing a full NixOS system -- same reasoning nixvm exposes `lib.mkDomainXML`.
       lib.mkContainerConfig = (import ./lib/lxc-config.nix { inherit lib; }).mkContainerConfig;
 
-      checks = forAllSystems (system:
+      checks = forAllSystems (
+        system:
         import ./checks {
           pkgs = nixpkgs.legacyPackages.${system};
           inherit lib system;
           lxcHostModule = self.nixosModules.lxc-host;
           containersModule = self.nixosModules.containers;
-        });
+          # The REAL sibling modules -- checks-only, never re-exported. See the
+          # input comments above for why these are flake inputs all the same.
+          deliveryModule = nixstorage.nixosModules.delivery;
+          posixModule = nixiam.nixosModules.posix;
+          nixhostModule = nixhost.nixosModules.nixhost;
+          # Composed ONLY in the all-faithful fact-wiring fixture: the real nixhost
+          # module mirrors `nixstorage.disks` for its own level-1 table, and a
+          # delivery-only composition would leave that mirror warning.
+          disksModule = nixstorage.nixosModules.disks;
+        }
+      );
 
-      formatter = forAllSystems (system: nixpkgs.legacyPackages.${system}.nixpkgs-fmt);
+      formatter = forAllSystems (system: nixpkgs.legacyPackages.${system}.nixfmt-rfc-style);
     };
 }
