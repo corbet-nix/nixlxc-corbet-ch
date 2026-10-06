@@ -28,7 +28,7 @@
   # flake dependency -- only the `probeFact`/`collectProbes` MECHANISM itself is consumed rather
   # than vendored.
   inputs.nixhost = {
-    url = "git+https://github.com/corbet-nix/nixhost-corbet-ch";
+    url = "git+https://git.corbet.ch/corbet-nix/nixhost-corbet-ch.git?allRefs=1";
     inputs.nixpkgs.follows = "nixpkgs";
   };
 
