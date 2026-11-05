@@ -17,12 +17,12 @@
   # tests. Canonical sibling form: a `git+https` URL with `allRefs=1` and
   # `inputs.nixpkgs.follows`, exactly as `nixhost` below.
   inputs.nixstorage = {
-    url = "git+https://git.corbet.ch/corbet-nix/nixstorage-corbet-ch.git?allRefs=1";
+    url = "git+https://git.corbet.ch/corbet-nix/nixstorage-corbet-ch.git";
     inputs.nixpkgs.follows = "nixpkgs";
   };
 
   inputs.nixiam = {
-    url = "git+https://git.corbet.ch/corbet-nix/nixiam-corbet-ch.git?allRefs=1";
+    url = "git+https://git.corbet.ch/corbet-nix/nixiam-corbet-ch.git";
     inputs.nixpkgs.follows = "nixpkgs";
   };
 
@@ -40,7 +40,7 @@
   # flake dependency -- only the `probeFact`/`collectProbes` MECHANISM itself is consumed rather
   # than vendored.
   inputs.nixhost = {
-    url = "git+https://git.corbet.ch/corbet-nix/nixhost-corbet-ch.git?allRefs=1";
+    url = "git+https://git.corbet.ch/corbet-nix/nixhost-corbet-ch.git";
     inputs.nixpkgs.follows = "nixpkgs";
   };
 
