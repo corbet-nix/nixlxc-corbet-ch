@@ -1,102 +1,129 @@
 # nixlxc
 
-**A declarative home for LXC container workloads on NixOS: an LXC host stance, and container
-definitions as data — where WHAT a container receives is named, never restated as a host path
-or a raw number.**
+`nixlxc` provides two NixOS modules for running LXC containers on NixOS: `nixlxc.host`
+declares the LXC host stance, and `nixlxc.containers` declares container definitions as
+data. Each container is rendered to a real liblxc `.config` document. When this repository
+owns the runtime, a per-container systemd oneshot installs that document at its `lxcpath`
+location. Neither module starts, stops, or restarts a container.
 
-`nixlxc` is the LXC container substrate in a small family of workload-substrate repos: a peer
-of [nixk3s](https://github.com/corbet-nix/nixk3s-corbet-ch) (bare metal running k3s),
-[nixvm](https://github.com/corbet-nix/nixvm-corbet-ch) (bare metal running VMs), and
-`nixpods` (bare metal running podman). A host declares which containers stand on it, what each
-one is made of, and what it receives; none of the four substrates owns another.
+In the family of substrate repositories, `nixlxc` is the LXC substrate: `nixk3s` runs k3s,
+`nixvm` runs libvirt guests, `nixpods` runs Podman containers, and `nixlxc` runs LXC
+containers. Storage categories are owned by `nixstorage`, uid/gid identities by `nixiam`,
+and host facts by `nixhost`. None of these repositories owns another.
 
-## The pitch
+## Scope
 
-Running LXC by hand is easy, and the part that always rots first is exactly the part this repo
-exists to fix: which storage a container's mount table actually points at, and whether that
-still matches what a sibling storage repo calls the same data a year later. `nixlxc` packages
-the two questions that matter as one small pair of NixOS modules:
+- `modules/lxc-host` owns whether liblxc runs and which directory is the `lxcpath`
+  (`nixlxc.host.containersPath`). It declares that directory; it never creates, mounts, or
+  formats it. It enables the upstream `lxc.service` unit so that liblxc's own
+  `lxc-autostart` pass reads each container's `lxc.start.auto` flag at host boot.
+- `modules/containers` owns the per-container definition, renders it to a liblxc
+  `.config` document, and installs that document at
+  `<containersPath>/<name>/config` when this repository owns the runtime.
+- Neither module calls `lxc-start`, `lxc-stop`, or `systemctl start lxc@<name>`. Starting
+  and stopping containers is an operator action.
 
-- **Can this host run containers at all?** (`modules/lxc-host`) — liblxc enabled, `lxcpath`
-  declared, the upstream `lxc.service`/`lxc-autostart` boot-time pass wired up. Every fact this
-  module reads (a directory) already exists; it never creates, formats, or populates anything.
-- **What containers does it run?** (`modules/containers`) — per-container
-  `rootfs`/`idmap`/`autostart`, and WHICH storage categories each one receives
-  (`deliver`), rendered to a real liblxc `.config` document and kept materialized at its
-  `lxcpath` location on every activation.
+## Options
 
-Neither module starts, stops, or restarts a container. Declaring a container's definition is
-this repo's job; deciding when it actually runs is the operator's — the same "declare, don't
-force" discipline nixvm applies to `virsh define`/`virsh start`.
+### `nixlxc.host`
 
-## What nixlxc replaces, and what it deliberately does differently
+| Option | Type | Default | Purpose |
+|---|---|---|---|
+| `nixlxc.host.enable` | bool | `false` | Install and enable the liblxc runtime, set `virtualisation.lxc.systemConfig` to the declared `lxcpath`, and enable the packaged `lxc.service` unit. |
+| `nixlxc.host.runtimeManagedElsewhere` | bool | `false` | Declare that liblxc is already running under another owner; this module then installs nothing and `modules/containers` renders but does not materialise container configs. |
+| `nixlxc.host.materialisedBy` | null or str | `null` | Name the mechanism that installs rendered configs when `runtimeManagedElsewhere` is set; setting it suppresses the corresponding warning. |
+| `nixlxc.host.containersPath` | null or str | `null` (required) | The existing `lxcpath` directory; each container lives at `<containersPath>/<name>/`. Required whenever `enable` or `runtimeManagedElsewhere` is set. |
 
-This design replaces a private, already-running implementation — a pure string-rendering
-function, driven by a per-host storage option of its own, kept in this operator's own private
-infrastructure configuration and not ported here — that emitted literal `lxc.mount.entry` lines
-with host paths **hardcoded as string literals**. Those same paths
-were already declared, once, as data in a private storage model elsewhere. That is a second
-copy of facts that already have an owner: exactly the duplication this whole design exists to
-remove, and it had a real, concrete cost — a typo'd category name was **structurally
-undetectable**. The rendering function had no table to check a name against; a wrong string
-just produced a wrong (or missing) mount, silently, discovered only by whoever noticed the
-container's data was in the wrong place.
+### `nixlxc.containers`
 
-`modules/containers.<name>.deliver` fixes exactly this: it takes **category names**, resolved
-against `nixstorage.delivery.categories` at eval time, and an unresolved name is a **build
-error**, not a silently-dropped mount — see `modules/containers/README.md`'s own "deliver vs
-idmap" section for the one nuance that makes this adoptable incrementally rather than a
-breaking requirement on every host. `idmap.base` applies the identical "a name has an owner, a
-raw number does not" discipline to uid/gid, resolved against `nixiam.posix.identities` instead
-of restating a literal uid.
+`nixlxc.containers` is an attribute set keyed by container name. The first row is the
+option itself; every other row is relative to `nixlxc.containers.<name>`.
 
-## Boundaries — stated once, so no knob gets two managers
+| Option | Type | Default | Purpose |
+|---|---|---|---|
+| `nixlxc.containers` | attrs of submodule | `{ }` | Container definitions, one attribute per container name. |
+| `rootfs.path` | null or str | `null` (required) | Absolute host directory backing the container's `/` (liblxc `dir:` rootfs mode); it must already exist. |
+| `initCmd` | str | `"/sbin/init"` | Program liblxc executes as PID 1 inside the container (`lxc.init.cmd`). |
+| `deliver` | list of str | `[ ]` | Category names in `nixstorage.delivery.categories` to bind into the container; never host paths. |
+| `idmap` | submodule | `{ }` | The container's uid/gid mapping. |
+| `idmap.base` | null or str | `null` | Identity name in `nixiam.posix.identities` that container uid/gid 0 maps to; `null` means no idmap (privileged). |
+| `idmap.count` | positive int | `65536` | Size of the contiguous uid/gid range mapped from container-side 0. |
+| `autostart` | bool | `false` | Whether liblxc's autostart pass starts this container at host boot (`lxc.start.auto`); honoured only when this repository owns the runtime. |
+| `mountAuto` | str | `"cgroup:mixed proc:mixed sys:mixed"` | Value of `lxc.mount.auto`, rendered verbatim. |
+| `seccompProfile` | null or str | `null` | Path to a seccomp profile (`lxc.seccomp.profile`); `null` renders no key. |
+| `apparmorProfile` | null or str | `null` | AppArmor profile (`lxc.apparmor.profile`); `null` renders no key. |
+| `arch` | str | `"linux64"` | liblxc architecture personality (`lxc.arch`). |
+| `network` | list of submodule | `[ ]` | Network interfaces, indexed in liblxc keys by list position; empty renders no network keys. |
+| `network.*.type` | str | `"veth"` | Interface type (`lxc.net.<n>.type`). |
+| `network.*.link` | null or str | `null` | Host bridge the interface attaches to. |
+| `network.*.up` | bool | `true` | Whether liblxc brings the interface up at start. |
+| `network.*.name` | null or str | `null` | Interface name inside the container; unset lets liblxc choose. |
+| `network.*.hwaddr` | null or str | `null` | Fixed MAC address; unset lets liblxc generate one per start. |
+| `capabilities.drop` | list of str | `[ ]` | Capabilities dropped from the container (`lxc.cap.drop`), without the `CAP_` prefix. |
+| `autodev` | bool | `false` | Mount and populate a fresh tmpfs `/dev` at every start (`lxc.autodev = 1`). |
+| `hooks.preStart` | null or str | `null` | Absolute host path to an executable run before the container starts (`lxc.hook.pre-start`). |
+| `devices.denyAll` | bool | `false` | Emit `lxc.cgroup2.devices.deny = a` before the allow list. |
+| `devices.allow` | list of str | `[ ]` | cgroup2 device rules in `<type> <major>:<minor> <perms>` form. |
+| `mounts` | list of submodule | `[ ]` | General `lxc.mount.entry` lines for hardware and other stated-outright mounts. |
+| `mounts.*.source` | str | required | Host path, or filesystem name for a virtual mount. |
+| `mounts.*.target` | str | required | Container-relative target path. |
+| `mounts.*.fsType` | str | `"none"` | Filesystem type for the mount entry. |
+| `mounts.*.options` | list of str | `[ "bind" "create=file" ]` | Comma-joined mount options. |
+| `extraConfig` | lines | `""` | Raw liblxc config lines appended verbatim as an escape hatch. |
 
-```
-nixlxc owns    : which containers exist, their rootfs, idmap, autostart, and WHICH
-                 delivery categories each receives -- and it renders the container's own mount
-                 table, because a container's mount table has no other owner.
-nixlxc must NOT: declare which datasets exist (nixstorage), export anything over a network
-                 (nixshare), own uid/gid (nixiam), or hold any real host's values (that is
-                 private and stays in infra).
-```
+## Rendering and materialisation
 
-Concretely, three places this repo could quietly absorb scope, and doesn't:
+`lib/lxc-config.nix` is a pure renderer: it takes plain Nix values and returns the
+container's `.config` text. It emits `lxc.uts.name`, `lxc.arch`, `lxc.rootfs.path =
+dir:<rootfsPath>`, `lxc.init.cmd`, the pre-start hook, network interfaces, dropped
+capabilities, `lxc.autodev`, `lxc.mount.auto`, seccomp and AppArmor settings, the
+deny-then-allow device policy, idmap lines, memory and CPU limits, `lxc.start.auto` in both
+directions, delivered mounts, general mount entries, and `extraConfig`.
 
-- **vs. `nixstorage` — nixlxc never declares a dataset.** `nixstorage.delivery.categories` is
-  the one and only table `deliver` reads; `nixlxc` holds no path of its own beyond a
-  container's own `rootfs.path` and `nixlxc.host.containersPath` (both genuinely
-  container/host-specific facts, not storage-model facts). nixstorage's own README says as
-  much from its side: "a container's mount TABLE is not [nixstorage's job] ... [it] should
-  read a category BY NAME from `nixstorage.delivery.categories` rather than restating a host
-  path" — this repo is the consumer that sentence describes.
-- **vs. `nixiam` — nixlxc never owns uid/gid.** `idmap.base` names an identity in
-  `nixiam.posix.identities`; this repo never allocates, invents, or holds a raw uid/gid of its
-  own beyond a range SIZE (`idmap.count`, not an identity fact at all).
-- **vs. `nixshare` — nixlxc never exports anything over a network.** A category with
-  `mount = "nfs"` is a fact for a client-side mount module; this repo only ever binds a
-  category's already-resolved `source` locally, into a container's own mount namespace.
+For every entry in `nixlxc.containers`, `modules/containers` publishes the rendered text at
+`environment.etc."nixlxc/containers/<name>.config"`. Unless
+`nixlxc.host.runtimeManagedElsewhere` is set, it also creates a systemd oneshot named
+`nixlxc-container-<name>-apply` that copies that file to
+`<containersPath>/<name>/config`. The oneshot is ordered after `local-fs.target` and
+before `lxc.service`, and is wanted by `multi-user.target` and `lxc.service`. It writes
+only that one file; it never touches `<containersPath>/<name>/rootfs`.
 
-**Substrate split.** LXC here is one of five peer substrates: nixlxc owns which
-LXC containers exist, their rootfs/idmap/autostart, and each container's own
-mount table. Datasets live in nixstorage, network export in nixshare, uid/gid in
-nixiam; cluster orchestration in nixk3s, kernel-isolated guests in nixvm,
-single-host Podman and docker containers in nixpods and nixdocker. None owns
-another.
+With `nixlxc.host.runtimeManagedElsewhere = true`, the module publishes the rendered file
+but does not install it, and emits an evaluation warning unless
+`nixlxc.host.materialisedBy` is set.
 
-## What ships
+The resource ceiling is not declared by this repository. It is read by name from
+`nixhost.environments.<name>.resources`: `ram.limitMiB` renders
+`lxc.cgroup2.memory.max`, and `cpu.quotaCores` renders `lxc.cgroup2.cpu.max` with a fixed
+100000 µs period. If `nixhost` is absent or does not declare `resources` for that
+environment, no ceiling line is rendered.
 
-- **`lxc-host`** (`nixosModules.lxc-host`) — the LXC host stance: liblxc enabled, the declared
-  `lxcpath`, the upstream autostart pass wired up.
-- **`containers`** (`nixosModules.containers`) — container definitions as data, rendered to a
-  real liblxc `.config` document and kept materialized. Always composed alongside `lxc-host` —
-  see its own README for why that composition is required, not just conventional.
-- **`nixosModules.default`** — both together, for the common case.
-- **`lib.mkContainerConfig`** — the pure config-rendering function `containers` is built on,
-  exposed for inspection or reuse without a NixOS evaluation (mirrors nixvm exposing its own
-  `lib.mkDomainXML`).
+`deliver` names are resolved against `nixstorage.delivery.categories`. Each resolved
+category's `source` is recursive-bind-mounted at the category's own `home` leaf under the
+container's filesystem root. `idmap.base` names are resolved against
+`nixiam.posix.identities`, using the identity's `uid` and `gid` (an unset `gid` is
+treated as equal to the `uid`).
 
-## Consumer quickstart
+### Refusals and warnings
+
+Evaluation fails, by name, when:
+
+- `nixlxc.host.containersPath` is unset while `enable` or `runtimeManagedElsewhere` is
+  set;
+- `nixlxc.host.enable` and `nixlxc.host.runtimeManagedElsewhere` are both true;
+- a container is declared with neither runtime owner set;
+- a container's `rootfs.path` is unset;
+- a `devices.allow` entry is `"a"` or `"a *:*"`;
+- a `deliver` name does not resolve while `nixstorage.delivery` is composed;
+- an `idmap.base` name does not resolve, whether or not `nixiam` is composed;
+- `nixhost.environments.<name>.kind` is declared and is not `"lxc"`.
+
+Evaluation warns when a composed sibling namespace exists but the exact leaf read is
+missing or renamed (`nixstorage.delivery.categories`, `nixiam.posix.identities`, or
+`nixhost.environments`), and when `runtimeManagedElsewhere` is set with containers
+declared but `materialisedBy` is unset.
+
+## Usage
 
 ```nix
 # flake.nix
@@ -115,7 +142,7 @@ another.
 # configuration.nix
 { inputs, ... }:
 {
-  imports = [ inputs.nixlxc.nixosModules.default ]; # lxc-host + containers together
+  imports = [ inputs.nixlxc.nixosModules.default ]; # lxc-host + containers
 
   nixlxc.host = {
     enable = true;
@@ -124,63 +151,89 @@ another.
 
   nixlxc.containers.example-container = {
     rootfs.path = "/var/lib/nixlxc/roots/example-container";
-    deliver = [ "media" ]; # a name in nixstorage.delivery.categories -- no-op until that
-                           # module is composed, a build error after (see modules/containers/README.md)
+    initCmd = "/sbin/init";
     autostart = false;
   };
 }
 ```
 
-No `nixstorage`, `nixiam`, or `nixhost` input is required on the consuming side: every
-cross-repo read in `modules/containers` is defensive, so this evaluates standalone. Composing
-the siblings' own modules is what arms the name resolution -- and the refusal when a name does
-not resolve.
+Importing `nixosModules.containers` alone is not sufficient: it reads
+`nixlxc.host.containersPath` and asserts that a runtime owner is declared. Use
+`nixosModules.default`, or import `nixosModules.lxc-host` alongside it.
 
-## Outputs
+## Flake outputs
 
-| Output | What it is |
+| Output | Contents |
 |---|---|
-| `nixosModules.lxc-host` | The LXC host stance: liblxc enabled, the declared `lxcpath`, the upstream autostart pass. |
-| `nixosModules.containers` | Container definitions as data (`modules/containers/`), rendered to real liblxc `.config` documents. Always composed alongside `lxc-host`. |
-| `nixosModules.default` | Both together, for the common case. |
-| `lib.mkContainerConfig` | The pure config-rendering function `containers` is built on -- inspectable without a NixOS evaluation. |
-| `checks.x86_64-linux.eval-tests` | Eval-time composition/render/refusal proofs through real `nixosSystem` (59 checks: host stance, hardware wiring, deliver/idmap resolution in both directions, envelope, fact-wiring). |
-| `checks.x86_64-linux.config-render-tests` | Pure unit tests against `lib/lxc-config.nix` directly, no NixOS eval. |
+| `nixosModules.lxc-host` | The LXC host module (`modules/lxc-host`). |
+| `nixosModules.containers` | The container-definition module (`modules/containers`). |
+| `nixosModules.default` | A module importing both of the above. |
+| `lib.mkContainerConfig` | The pure rendering function from `lib/lxc-config.nix`, usable without a NixOS evaluation. |
+| `checks.x86_64-linux.eval-tests` | 59 evaluation-time checks through real `lib.nixosSystem` composition. |
+| `checks.x86_64-linux.config-render-tests` | 26 pure unit checks against `lib/lxc-config.nix`, with no NixOS evaluation. |
 | `formatter.x86_64-linux` | `nixfmt-rfc-style`. |
 
-## Status
+The flake declares no `packages`, `homeManagerModules`, or `systemManagerModules`
+outputs. `checks` and `formatter` are defined for `x86_64-linux` only.
 
-**Built as a clean slate; proven by a migration.** It was written against an idle liblxc stack
-with nothing defined on top of it, and then adopted a container that had been running for
-months — which is a harder test than the one it was designed for, and is where its sharper
-edges came from. `nix
-flake check` proves both modules compose into a real NixOS system and render a correct liblxc
-`.config` from typed container data — and, just as deliberately, that a host missing its
-required `containersPath`, a container missing its rootfs or memory allocation, an unresolved
-`deliver` category (once `nixstorage.delivery.categories` is actually declared), and an
-unresolved `idmap.base` (declared or not) all fail evaluation by name rather than producing
-something half-formed — while an unresolved `deliver` name on a host that has never declared
-`nixstorage` at all stays completely silent, on purpose (see `modules/containers/README.md`).
-**It hosts a real container now.** corbet-server's arch desktop LXC -- a privileged, GPU-bearing,
-USB- and audio-passthrough workstation container with fourteen device binds, a twenty-two-rule
-deny-by-default cgroup policy and fourteen dataset-backed mounts -- is declared entirely through
-these options and rendered by this module. It uses **no `extraConfig` at all**, which is the
-sharpest statement available about whether the option surface is complete: an escape hatch that
-nothing reaches for is a boundary that holds.
+## Checks and tests
 
-**One honest caveat on that.** `deliver` — the category-resolving mount surface this repo
-describes as the thing it exists for — is NOT what that container exercises. Its host has
-`nixstorage` composed but not `nixstorage.delivery`, so no category table exists to resolve
-against, and all of its mounts ride the raw `mounts` list instead, whose sources this module
-explicitly does not check. So the no-`extraConfig` result proves the HARDWARE surface is
-complete; it does not prove `deliver` works in production, because nothing has yet run it
-there. Treat that as the next thing to verify, not as something already shown.
+`checks.x86_64-linux.eval-tests` composes real NixOS systems with the real sibling modules
+(`nixstorage` delivery and disks, `nixiam` posix, `nixhost`) and checks both the passing
+and failing directions. Its 59 cases cover:
 
-That adoption is also where most of this repo's sharper edges came from, and they are written up
-in [`studies/adopting-a-live-container.md`](studies/adopting-a-live-container.md) rather than
-left as folklore -- an immutable selector that makes adoption and replacement different acts, a
-probe merge that silently produces an invalid object, and device majors that no amount of
-declaring can stabilise.
+- host-only evaluation, the external-runtime mode, and host requirements (`lxc.enable`,
+  `lxcpath`, the enabled `lxc.service`, and the absence of apply services on a host-only
+  configuration);
+- hardware wiring: network, mounts, devices, capabilities, autodev, hooks, and arch
+  reaching the rendered text;
+- resource envelopes read from `nixhost`, including the absent-nixhost and kind-mismatch
+  cases;
+- container rendering, autostart, and the apply oneshot's contents and ordering;
+- `deliver` resolution and refusal, plus the deliberately silent case when `nixstorage` is
+  absent entirely;
+- `idmap` resolution and refusal, including the case where `nixiam` is absent entirely;
+- fact wiring: a renamed sibling leaf produces exactly one warning and does not fail the
+  build, while absent and faithful sibling compositions produce no warning.
+
+`checks.x86_64-linux.config-render-tests` calls `lib/lxc-config.nix` directly with
+hand-built values and asserts on the returned string: rootfs mode, indexed network keys,
+device deny-before-allow ordering, mount-entry shape, idmap lines, memory and CPU lines,
+autostart in both directions, confinement defaults, and refusal of malformed mount entries.
+
+Neither check builds a container, starts liblxc, or runs a rendered script. Run them with:
+
+```sh
+nix flake check
+```
+
+In CI, `.ci/ccid.toml` declares the check selectors `native`, `eval`, `list`, and
+`all-systems`, and `.ci/run-cached.sh` runs the selected checks through the pinned `ccid`
+runner. The `verify` job runs on push and pull request with `native` and `list`; the
+`heavy` job is manual and runs `all-systems`.
+
+## Sibling integration
+
+This flake takes three family repositories as inputs:
+
+- `nixstorage` and `nixiam` are checks-only inputs. `modules/containers` reads
+  `nixstorage.delivery.categories` and `nixiam.posix.identities` defensively from the
+  evaluated `config`, so a consumer of `nixosModules.containers` does not need either as
+  a flake input and does not need their modules imported.
+- `nixhost` is an input for `lib.probeFact` and `lib.collectProbes` only. Those helpers
+  are closed over when `nixosModules.containers` is built. A consumer does not need to
+  import `nixhost.nixosModules.nixhost`.
+
+No sibling `nix*` repository lists this repository as a flake input.
+
+To make `deliver` and `idmap.base` names resolve, a host can also import
+`nixstorage.nixosModules.delivery` and `nixiam.nixosModules.posix` and declare matching
+entries. Importing the delivery module arms the unknown-category refusal; importing the
+posix module makes identity names resolvable. `nixhost.environments` is read if that
+module is composed, but it is not required.
+
+The study [`studies/adopting-a-live-container.md`](studies/adopting-a-live-container.md)
+records the issues found when adopting an already-running container.
 
 ## Licence
 
