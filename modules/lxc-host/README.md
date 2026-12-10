@@ -53,7 +53,7 @@ always an operator action.
 
 ## Status
 
-Verified against a live host with a real container running: corbet-server's arch desktop
+Verified against a live host with a real container running: an Arch desktop
 LXC is declared entirely through these options, uses no `extraConfig`, and its rendered
 config is directive-for-directive identical to what the container had been running from —
 see the

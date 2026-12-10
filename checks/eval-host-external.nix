@@ -62,7 +62,7 @@
     )
   )
 
-  # THIS ASSERTED THE OPPOSITE UNTIL 2026-08-19, and the assumption behind it was wrong.
+  # THIS ONCE ASSERTED THE OPPOSITE, and the assumption behind it was wrong.
   # Materialising needs an ordering edge -- after the storage holding containersPath, before
   # whatever starts the container -- and under an external runtime this module knows neither.
   # Its guess produced a dangling wants-link on a unit that did not exist, an install ordered
