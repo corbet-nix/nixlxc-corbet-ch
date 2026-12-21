@@ -9,8 +9,10 @@ the full SCOPE block (owned vs. explicitly not-owned).
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `nixlxc.host.enable` | bool | `false` | Enable the module. |
+| `nixlxc.host.enable` | bool | `false` | Enable the module and install `config.virtualisation.lxc.package` in `environment.systemPackages`. |
 | `nixlxc.host.containersPath` | null or str | **no default** | `lxcpath` — the existing directory liblxc stores/reads containers under. Never created by this module — set it to a directory your own host storage provisioning already brings up. |
+| `nixlxc.host.enableAutostart` | bool | `true` | Enable the upstream `lxc.service` boot-time autostart pass (`wantedBy = [ "multi-user.target" ]`). Set `false` to omit `systemd.services.lxc` when containers are started by their own storage-gated units. |
+| `nixlxc.host.trustedBridges` | list of str | `[ ]` | Existing host bridges attached to LXC containers to add to `networking.firewall.trustedInterfaces`. Refused when `runtimeManagedElsewhere` is `true`. Never creates or configures a bridge. |
 
 ## Why `lxc.service`, not a bespoke nixlxc autostart unit
 
@@ -55,6 +57,4 @@ always an operator action.
 
 Verified against a live host with a real container running: an Arch desktop
 LXC is declared entirely through these options, uses no `extraConfig`, and its rendered
-config is directive-for-directive identical to what the container had been running from —
-see the
-repo README's "Status" section.
+config is directive-for-directive identical to what the container had been running from.

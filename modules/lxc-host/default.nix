@@ -141,6 +141,28 @@ in
       '';
     };
 
+    enableAutostart = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Enable the upstream `lxc.service` boot-time autostart pass (`wantedBy = [ "multi-user.target" ]`).
+        Set `false` when containers are started by their own storage-gated
+        `nixlxc.containers.<name>.service` units so `lxc-autostart` does not attempt to start
+        them at `multi-user.target` before post-boot storage targets have mounted.
+      '';
+    };
+
+    trustedBridges = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "example-br0" ];
+      description = ''
+        Existing host bridges attached to LXC containers to add to
+        `networking.firewall.trustedInterfaces` so forwarded frames from bridged containers
+        are not dropped. This module never creates or configures the bridge itself.
+      '';
+    };
+
     containersPath = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
@@ -187,6 +209,10 @@ in
             one that is true.
           '';
         }
+        {
+          assertion = !(cfg.runtimeManagedElsewhere && cfg.trustedBridges != [ ]);
+          message = "nixlxc.host.trustedBridges cannot be set when nixlxc.host.runtimeManagedElsewhere is true; under an external runtime this module installs and configures nothing.";
+        }
       ];
     })
 
@@ -195,13 +221,17 @@ in
     (lib.mkIf cfg.enable {
       virtualisation.lxc.enable = lib.mkDefault true;
       virtualisation.lxc.systemConfig = lib.mkDefault "lxc.lxcpath = ${effectiveContainersPath}\n";
+      environment.systemPackages = [ config.virtualisation.lxc.package ];
+      networking.firewall.trustedInterfaces = cfg.trustedBridges;
 
       # See this file's own header ("WHY lxc.service, NOT A BESPOKE nixlxc AUTOSTART UNIT")
       # for exactly why this mirrors nixpkgs's own lxc.nix treatment of lxc-net.service.
       systemd.packages = [ config.virtualisation.lxc.package ];
-      systemd.services.lxc = {
-        enable = true;
-        wantedBy = [ "multi-user.target" ];
+      systemd.services = lib.optionalAttrs cfg.enableAutostart {
+        lxc = {
+          enable = true;
+          wantedBy = [ "multi-user.target" ];
+        };
       };
     })
   ];

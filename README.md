@@ -29,11 +29,13 @@ and host facts by `nixhost`. None of these repositories owns another.
 
 | Option | Type | Default | Purpose |
 |---|---|---|---|
-| `nixlxc.host.enable` | bool | `false` | Install and enable the liblxc runtime, set `virtualisation.lxc.systemConfig` to the declared `lxcpath`, and enable the packaged `lxc.service` unit. |
+| `nixlxc.host.enable` | bool | `false` | Install and enable the liblxc runtime, install `config.virtualisation.lxc.package` in `environment.systemPackages`, set `virtualisation.lxc.systemConfig` to the declared `lxcpath`, and enable the packaged `lxc.service` unit (unless `enableAutostart` is `false`). |
 | `nixlxc.host.runtimeManagedElsewhere` | bool | `false` | Declare that liblxc is already running under another owner; this module then installs nothing and `modules/containers` renders but does not materialise container configs. |
 | `nixlxc.host.materialisedBy` | null or str | `null` | Name the mechanism that installs rendered configs when `runtimeManagedElsewhere` is set; setting it suppresses the corresponding warning. |
 | `nixlxc.host.containersPath` | null or str | `null` (required) | The existing `lxcpath` directory; each container lives at `<containersPath>/<name>/`. Required whenever `enable` or `runtimeManagedElsewhere` is set. |
 | `nixlxc.host.clxcPackage` | null or package | `null` | Optional `clxc` package providing `bin/clxc` (`clxc guard` / `clxc materialize`). Required when a container sets `hooks.useClxcGuard`, or has non-empty `devices.dynamic` while this repository owns the runtime. |
+| `nixlxc.host.enableAutostart` | bool | `true` | Enable the upstream `lxc.service` boot-time autostart pass (`wantedBy = [ "multi-user.target" ]`). Set `false` to omit `systemd.services.lxc` when containers are started by their own storage-gated units. |
+| `nixlxc.host.trustedBridges` | list of str | `[ ]` | Existing host bridges attached to LXC containers to add to `networking.firewall.trustedInterfaces`. This module never creates or configures a bridge. |
 
 ### `nixlxc.containers`
 
@@ -123,6 +125,8 @@ Evaluation fails, by name, when:
 - `nixlxc.host.containersPath` is unset while `enable` or `runtimeManagedElsewhere` is
   set;
 - `nixlxc.host.enable` and `nixlxc.host.runtimeManagedElsewhere` are both true;
+- `nixlxc.host.trustedBridges` is non-empty while `nixlxc.host.runtimeManagedElsewhere` is
+  true;
 - a container is declared with neither runtime owner set;
 - a container's `rootfs.path` is unset;
 - a `devices.allow` entry is `"a"` or `"a *:*"`;
@@ -186,7 +190,7 @@ Importing `nixosModules.containers` alone is not sufficient: it reads
 | `nixosModules.containers` | The container-definition module (`modules/containers`). |
 | `nixosModules.default` | A module importing both of the above. |
 | `lib.mkContainerConfig` | The pure rendering function from `lib/lxc-config.nix`, usable without a NixOS evaluation. |
-| `checks.x86_64-linux.eval-tests` | 71 evaluation-time checks through real `lib.nixosSystem` composition. |
+| `checks.x86_64-linux.eval-tests` | 75 evaluation-time checks through real `lib.nixosSystem` composition. |
 | `checks.x86_64-linux.config-render-tests` | 32 pure unit checks against `lib/lxc-config.nix`, with no NixOS evaluation. |
 | `formatter.x86_64-linux` | `nixfmt-rfc-style`. |
 
@@ -197,7 +201,7 @@ outputs. `checks` and `formatter` are defined for `x86_64-linux` only.
 
 `checks.x86_64-linux.eval-tests` composes real NixOS systems with the real sibling modules
 (`nixstorage` delivery and disks, `nixiam` posix, `nixhost`) and checks both the passing
-and failing directions. Its 71 cases cover:
+and failing directions. Its 75 cases cover:
 
 - host-only evaluation, the external-runtime mode, and host requirements (`lxc.enable`,
   `lxcpath`, the enabled `lxc.service`, and the absence of apply services on a host-only

@@ -164,6 +164,18 @@ let
       ;
   };
 
+  evalService = import ./eval-service.nix {
+    inherit pkgs lib;
+    inherit (fixtures)
+      check
+      evalNixos
+      buildFails
+      failsWith
+      baseHost
+      externalRuntimeHost
+      ;
+  };
+
   evalFactWiring = import ./eval-fact-wiring.nix {
     inherit lib;
     inherit (fixtures)
@@ -197,6 +209,7 @@ in
         ++ evalDeliver
         ++ evalIdmap
         ++ evalClxc
+        ++ evalService
         ++ evalFactWiring;
 
       failed = builtins.filter (r: !r.ok) results;
