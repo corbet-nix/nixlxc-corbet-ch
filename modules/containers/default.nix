@@ -289,6 +289,23 @@ in
             }
       ) cfg
     )
+    ++ lib.concatLists (
+      lib.mapAttrsToList (
+        name: c:
+        lib.optional (c.service.enable && config.nixlxc.host.runtimeManagedElsewhere) {
+          assertion = false;
+          message = "nixlxc: container `${name}` service.enable cannot be used with nixlxc.host.runtimeManagedElsewhere -- an external runtime owner starts containers itself, so this module must not emit a lifecycle unit for it.";
+        }
+        ++ lib.optional (c.service.enable && c.autostart && config.nixlxc.host.enableAutostart) {
+          assertion = false;
+          message = "nixlxc: container `${name}` service.enable with autostart = true conflicts with nixlxc.host.enableAutostart -- pick one boot path: the upstream lxc.service autostart pass, or the per-container lxc-${name}.service unit.";
+        }
+        ++ lib.optional (c.service.enable && builtins.match "[A-Za-z0-9._-]+" name == null) {
+          assertion = false;
+          message = "nixlxc: container `${name}` invalid name for service.enable -- the unit name lxc-${name}.service needs a name matching [A-Za-z0-9._-]+.";
+        }
+      ) cfg
+    )
     ++ requiredFieldAssertions
     ++ deliverAssertions
     ++ idmapAssertions
@@ -356,45 +373,87 @@ in
     # which is the one ordering that cannot race).
     systemd.services = lib.optionalAttrs (!config.nixlxc.host.runtimeManagedElsewhere) (
       let
+        lxcPkg = config.virtualisation.lxc.package;
+        lxcStartBin = lib.getExe' lxcPkg "lxc-start";
+        lxcWaitBin = lib.getExe' lxcPkg "lxc-wait";
+        lxcStopBin = lib.getExe' lxcPkg "lxc-stop";
+        bashBin = lib.getExe' pkgs.bash "bash";
+        installBin = lib.getExe' pkgs.coreutils "install";
         clxcBin =
           if config.nixlxc.host.clxcPackage != null then
             lib.getExe' config.nixlxc.host.clxcPackage "clxc"
           else
             "/unset-clxc-package";
-      in
-      lib.mapAttrs' (name: c: {
-        name = "nixlxc-container-${name}-apply";
-        value = {
-          description = "Materialize the nixlxc container '${name}' config at its lxcpath location";
-          after = [ "local-fs.target" ];
-          before = [ "lxc.service" ];
-          wantedBy = [
-            "multi-user.target"
-            "lxc.service"
-          ];
-          serviceConfig.Type = "oneshot";
-          # `install -D` is idempotent and non-destructive: it only ever writes the single
-          # `config` file, and only ever CREATES `<containersPath>/<name>/` the first time --
-          # `<containersPath>/<name>/rootfs` (the container's actual filesystem content) is
-          # never touched by this unit. See this file's own header for why that narrow,
-          # this-container-only side effect is not the same kind of thing nixvm's own SCOPE
-          # block warns hosts away from creating (a bridge, a storage pool -- shared
-          # infrastructure with other claimants).
-          script =
-            if c.devices.dynamic != [ ] then
-              ''
-                ${clxcBin} materialize \
-                  /etc/nixlxc/containers/${name}.config \
-                  ${effectiveContainersPath}/${name}/config
-              ''
-            else
-              ''
-                ${lib.getExe' pkgs.coreutils "install"} -Dm0644 \
-                  /etc/nixlxc/containers/${name}.config \
-                  ${effectiveContainersPath}/${name}/config
-              '';
+
+        materializeCmdFor =
+          name: c:
+          if c.devices.dynamic != [ ] then
+            "${clxcBin} materialize /etc/nixlxc/containers/${name}.config ${effectiveContainersPath}/${name}/config"
+          else
+            "${installBin} -Dm0644 /etc/nixlxc/containers/${name}.config ${effectiveContainersPath}/${name}/config";
+
+        managedUnitFor =
+          name: c:
+          let
+            s = c.service;
+          in
+          {
+            name = "lxc-${name}";
+            value = {
+              description =
+                if s.description != null then
+                  s.description
+                else
+                  "LXC container '${name}' (${effectiveContainersPath}/${name})";
+              wantedBy = s.wantedBy;
+              after = s.after;
+              requires = s.requires;
+              restartIfChanged = s.restartIfChanged;
+              serviceConfig = {
+                Type = "forking";
+                RemainAfterExit = true;
+                ExecStartPre = [ (materializeCmdFor name c) ] ++ s.extraExecStartPre;
+                ExecStart = "${lxcStartBin} -n ${name} -P ${effectiveContainersPath}";
+                ExecStartPost = "${lxcWaitBin} -n ${name} -P ${effectiveContainersPath} -s RUNNING -t ${toString s.waitRunningTimeoutSec}";
+                ExecStop = "${bashBin} -c '${lxcStopBin} -n ${name} -P ${effectiveContainersPath} --timeout ${toString s.stopTimeoutSec} || ${lxcStopBin} -n ${name} -P ${effectiveContainersPath} -k'";
+                TimeoutStartSec = s.timeoutStartSec;
+                TimeoutStopSec = s.timeoutStopSec;
+              };
+            };
+          };
+
+        applyUnitFor = name: c: {
+          name = "nixlxc-container-${name}-apply";
+          value = {
+            description = "Materialize the nixlxc container '${name}' config at its lxcpath location";
+            after = [ "local-fs.target" ];
+            before = lib.optional config.nixlxc.host.enableAutostart "lxc.service";
+            wantedBy = [ "multi-user.target" ] ++ lib.optional config.nixlxc.host.enableAutostart "lxc.service";
+            serviceConfig.Type = "oneshot";
+            # `install -D` is idempotent and non-destructive: it only ever writes the single
+            # `config` file, and only ever CREATES `<containersPath>/<name>/` the first time --
+            # `<containersPath>/<name>/rootfs` (the container's actual filesystem content) is
+            # never touched by this unit. See this file's own header for why that narrow,
+            # this-container-only side effect is not the same kind of thing nixvm's own SCOPE
+            # block warns hosts away from creating (a bridge, a storage pool -- shared
+            # infrastructure with other claimants).
+            script =
+              if c.devices.dynamic != [ ] then
+                ''
+                  ${clxcBin} materialize \
+                    /etc/nixlxc/containers/${name}.config \
+                    ${effectiveContainersPath}/${name}/config
+                ''
+              else
+                ''
+                  ${installBin} -Dm0644 \
+                    /etc/nixlxc/containers/${name}.config \
+                    ${effectiveContainersPath}/${name}/config
+                '';
+          };
         };
-      }) cfg
+      in
+      lib.mapAttrs' (name: c: if c.service.enable then managedUnitFor name c else applyUnitFor name c) cfg
     );
   };
 }

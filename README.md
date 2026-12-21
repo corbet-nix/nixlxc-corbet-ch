@@ -20,8 +20,10 @@ and host facts by `nixhost`. None of these repositories owns another.
 - `modules/containers` owns the per-container definition, renders it to a liblxc
   `.config` document, and installs that document at
   `<containersPath>/<name>/config` when this repository owns the runtime.
-- Neither module calls `lxc-start`, `lxc-stop`, or `systemctl start lxc@<name>`. Starting
-  and stopping containers is an operator action.
+- Neither module calls `lxc-start`, `lxc-stop`, or `systemctl start lxc@<name>` by
+  default. Starting and stopping containers is an operator action -- except for a
+  container that opts in with `service.enable = true`, whose own `lxc-<name>.service`
+  unit (default off, `restartIfChanged = false`) does start and stop it.
 
 ## Options
 
@@ -75,6 +77,18 @@ option itself; every other row is relative to `nixlxc.containers.<name>`.
 | `mounts.*.fsType` | str | `"none"` | Filesystem type for the mount entry. |
 | `mounts.*.options` | list of str | `[ "bind" "create=file" ]` | Comma-joined mount options. |
 | `extraConfig` | lines | `""` | Raw liblxc config lines appended verbatim as an escape hatch. |
+| `service` | submodule | `{ }` | Opt-in per-container managed systemd unit (`lxc-<name>.service`); default off keeps the `nixlxc-container-<name>-apply` oneshot. |
+| `service.enable` | bool | `false` | Emit `lxc-<name>.service` (`Type = forking`, `RemainAfterExit = true`) with in-unit config materialisation in `ExecStartPre` instead of the apply oneshot. |
+| `service.description` | null or str | `null` | Unit `Description=`; `null` renders `LXC container '<name>' (<containersPath>/<name>)`. |
+| `service.wantedBy` | list of str | `[ ]` | Unit `WantedBy=` -- typically the storage-gating target. |
+| `service.after` | list of str | `[ "local-fs.target" ]` | Unit `After=` ordering. |
+| `service.requires` | list of str | `[ ]` | Unit `Requires=`. |
+| `service.restartIfChanged` | bool | `false` | Unit `X-RestartIfChanged=`; `false` means a host switch never reboots a running container. |
+| `service.extraExecStartPre` | list of str | `[ ]` | Extra `ExecStartPre=` commands after the materialisation command. |
+| `service.timeoutStartSec` | positive int or str | `360` | Unit `TimeoutStartSec=`, as declared. |
+| `service.waitRunningTimeoutSec` | positive int | `120` | Seconds `lxc-wait -s RUNNING -t <n>` (`ExecStartPost=`) waits for RUNNING. |
+| `service.stopTimeoutSec` | positive int | `60` | Grace seconds for `lxc-stop --timeout <n>` (`ExecStop=`) before the `-k` fallback. |
+| `service.timeoutStopSec` | positive int or str | `"150s"` | Unit `TimeoutStopSec=`, as declared. |
 
 ## Rendering and materialisation
 
@@ -92,7 +106,17 @@ For every entry in `nixlxc.containers`, `modules/containers` publishes the rende
 `nixlxc-container-<name>-apply` that copies that file to
 `<containersPath>/<name>/config`. The oneshot is ordered after `local-fs.target` and
 before `lxc.service`, and is wanted by `multi-user.target` and `lxc.service`. It writes
-only that one file; it never touches `<containersPath>/<name>/rootfs`.
+only that one file; it never touches `<containersPath>/<name>/rootfs`. A container
+with `service.enable = true` gets no apply oneshot; instead it gets a managed
+`lxc-<name>.service` unit (`Type = forking`, `RemainAfterExit = true`) whose
+`ExecStartPre` materialises the config in-unit (`clxc materialize` when
+`devices.dynamic != [ ]`, else `install -Dm0644`), whose `ExecStart` is
+`lxc-start`, whose `ExecStartPost` waits for RUNNING, and whose `ExecStop` is a
+graceful `lxc-stop --timeout` falling back to `lxc-stop -k`. Its
+`wantedBy`/`after`/`requires` gate it on storage, and `restartIfChanged` defaults to
+`false` so a host switch never reboots a running container. A non-service
+container's apply oneshot keeps its `lxc.service` ordering and wants only while
+`nixlxc.host.enableAutostart` is true.
 
 When `nixlxc.host.clxcPackage` is set, a container may set `hooks.useClxcGuard = true`
 to wire that `clxc` binary directly as `lxc.hook.pre-start` (liblxc passes the container
@@ -137,7 +161,12 @@ Evaluation fails, by name, when:
   owns the runtime) without `nixlxc.host.clxcPackage`;
 - a `deliver` name does not resolve while `nixstorage.delivery` is composed;
 - an `idmap.base` name does not resolve, whether or not `nixiam` is composed;
-- `nixhost.environments.<name>.kind` is declared and is not `"lxc"`.
+- `nixhost.environments.<name>.kind` is declared and is not `"lxc"`;
+- a container sets `service.enable = true` while `nixlxc.host.runtimeManagedElsewhere`
+  is true;
+- a container sets `service.enable = true` with `autostart = true` while
+  `nixlxc.host.enableAutostart` is true;
+- a container sets `service.enable = true` with a name outside `[A-Za-z0-9._-]+`.
 
 Evaluation warns when a composed sibling namespace exists but the exact leaf read is
 missing or renamed (`nixstorage.delivery.categories`, `nixiam.posix.identities`, or
@@ -190,7 +219,7 @@ Importing `nixosModules.containers` alone is not sufficient: it reads
 | `nixosModules.containers` | The container-definition module (`modules/containers`). |
 | `nixosModules.default` | A module importing both of the above. |
 | `lib.mkContainerConfig` | The pure rendering function from `lib/lxc-config.nix`, usable without a NixOS evaluation. |
-| `checks.x86_64-linux.eval-tests` | 75 evaluation-time checks through real `lib.nixosSystem` composition. |
+| `checks.x86_64-linux.eval-tests` | 82 evaluation-time checks through real `lib.nixosSystem` composition. |
 | `checks.x86_64-linux.config-render-tests` | 32 pure unit checks against `lib/lxc-config.nix`, with no NixOS evaluation. |
 | `formatter.x86_64-linux` | `nixfmt-rfc-style`. |
 
@@ -201,7 +230,7 @@ outputs. `checks` and `formatter` are defined for `x86_64-linux` only.
 
 `checks.x86_64-linux.eval-tests` composes real NixOS systems with the real sibling modules
 (`nixstorage` delivery and disks, `nixiam` posix, `nixhost`) and checks both the passing
-and failing directions. Its 75 cases cover:
+and failing directions. Its 82 cases cover:
 
 - host-only evaluation, the external-runtime mode, and host requirements (`lxc.enable`,
   `lxcpath`, the enabled `lxc.service`, and the absence of apply services on a host-only

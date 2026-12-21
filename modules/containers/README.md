@@ -5,7 +5,7 @@ Container definitions, as data. One attrset key per container under
 materialized at `nixlxc.host.containersPath`/<name>/config on every activation. See the
 module's own header comment for the full SCOPE block, and its "ALWAYS COMPOSED WITH
 modules/lxc-host" note — this module reads `nixlxc.host.containersPath` directly and asserts
-`nixlxc.host.enable`.
+`nixlxc.host.enable || nixlxc.host.runtimeManagedElsewhere`.
 
 ## What "kept materialized" means, precisely
 
@@ -47,6 +47,8 @@ before they existed.
 | `…<name>.autodev` | bool | `false` | `lxc.autodev = 1` — liblxc populates a small `/dev` for the container. |
 | `…<name>.capabilities.drop` | list of str | `[ ]` | `lxc.cap.drop`. Empty by default: which capabilities a workload needs is a fact about the workload. |
 | `…<name>.hooks.preStart` | null or str | `null` | `lxc.hook.pre-start`, run on the HOST before the container starts. Fail-closed by convention; see the option doc. |
+| `…<name>.hooks.useClxcGuard` | bool | `false` | Wire `clxc` from `nixlxc.host.clxcPackage` as `lxc.hook.pre-start`; mutually exclusive with `hooks.preStart`. |
+| `…<name>.devices.dynamic` | list of submodule | `[ ]` | Dynamic device markers (`path` under `/dev/`, `perms` subset of `rwm`) rendered as `# nixlxc.dynamic-device` comments; requires `devices.denyAll`. |
 
 ### Confinement
 
@@ -55,6 +57,28 @@ before they existed.
 | `…<name>.mountAuto` | str | `"cgroup:mixed proc:mixed sys:mixed"` | `lxc.mount.auto`, verbatim. The default is liblxc 7.0.0's own: `mixed` mounts each tree read-only, then remounts back what the container owns. **`rw` is a confinement decision on a privileged container** — with `proc:rw`, `/proc/sys` is the host's and writable, so `/proc/sys/kernel/sysrq` and `/proc/sysrq-trigger` are reachable and a dropped `sys_boot` no longer bounds reboot. Measured; see `studies/adopting-a-live-container.md`. |
 | `…<name>.seccompProfile` | null or str | `null` | `lxc.seccomp.profile`. `null` renders no key and means **no filter at all** (`Seccomp: 0`), because this module includes none of liblxc's upstream config and so inherits none of its profile. |
 | `…<name>.apparmorProfile` | null or str | `null` | `lxc.apparmor.profile`. `"unconfined"` is a different answer from `null`: it records that confinement was declined, where `null` records that nobody said. |
+
+### Opt-in managed lifecycle unit (`service.*`)
+
+Default off. With `service.enable = true` this module emits `lxc-<name>.service`
+(`Type = forking`, `RemainAfterExit = true`, storage-gated `wantedBy`/`after`/
+`requires`, `restartIfChanged = false` by default so a host switch never reboots a
+running container) with in-unit `ExecStartPre` materialisation, `lxc-start`,
+`lxc-wait` RUNNING, and graceful-then-kill `lxc-stop` -- and no apply oneshot.
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `…<name>.service.enable` | bool | `false` | Emit the managed unit instead of the apply oneshot. |
+| `…<name>.service.description` | null or str | `null` | Unit `Description=`; `null` renders `LXC container '<name>' (<containersPath>/<name>)`. |
+| `…<name>.service.wantedBy` | list of str | `[ ]` | Unit `WantedBy=`. |
+| `…<name>.service.after` | list of str | `[ "local-fs.target" ]` | Unit `After=`. |
+| `…<name>.service.requires` | list of str | `[ ]` | Unit `Requires=`. |
+| `…<name>.service.restartIfChanged` | bool | `false` | Unit `X-RestartIfChanged=`. |
+| `…<name>.service.extraExecStartPre` | list of str | `[ ]` | Extra `ExecStartPre=` after materialisation. |
+| `…<name>.service.timeoutStartSec` | positive int or str | `360` | Unit `TimeoutStartSec=`. |
+| `…<name>.service.waitRunningTimeoutSec` | positive int | `120` | Seconds for `lxc-wait -t` in `ExecStartPost=`. |
+| `…<name>.service.stopTimeoutSec` | positive int | `60` | Grace seconds for `lxc-stop --timeout` in `ExecStop=`. |
+| `…<name>.service.timeoutStopSec` | positive int or str | `"150s"` | Unit `TimeoutStopSec=`. |
 
 ## `deliver` vs `idmap` — two defensive reads, two different failure modes
 
@@ -93,8 +117,8 @@ supported state: an older version of this file gated its "nixstorage declared?" 
 `options ? nixstorage && options.nixstorage ? delivery && …`, an options-tree walk that reported
 "not imported" for a rename too — the wrong message, pointing a fix at the wrong place.
 
-`lib.probeFact` (vendored from [nixhost](https://github.com/corbet-nix/nixhost-corbet-ch)'s own
-`lib/facts.nix` — the canonical copy, and its own header carries the full defect-class writeup)
+`lib.probeFact` (consumed from the `nixhost` flake input (`lib/facts.nix`), not vendored;
+its own header carries the full defect-class writeup)
 fixes this by probing the sibling's top-level namespace separately from the leaf this module
 actually reads. A renamed leaf now surfaces as a `config.warnings` entry naming the option path,
 the namespace, and the fallback in use — even on a host where no container currently references
@@ -150,6 +174,4 @@ text file with a Nix wrapper. What remains below is genuinely out of scope, not 
 
 Verified against a live host with a real container running: an Arch desktop
 LXC is declared entirely through these options, uses no `extraConfig`, and its rendered
-config is directive-for-directive identical to what the container had been running from —
-see the
-repo README's "Status" section.
+config is directive-for-directive identical to what the container had been running from.

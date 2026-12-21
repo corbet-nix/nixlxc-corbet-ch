@@ -18,8 +18,10 @@ let
 
   confinementOptions = import ./confinement-options.nix { inherit lib; };
 
+  serviceOptions = import ./service-options.nix { inherit lib; };
+
   containerType = lib.types.submodule {
-    options = identityOptions // confinementOptions;
+    options = identityOptions // confinementOptions // serviceOptions;
   };
 in
 {
