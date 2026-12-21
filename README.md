@@ -33,6 +33,7 @@ and host facts by `nixhost`. None of these repositories owns another.
 | `nixlxc.host.runtimeManagedElsewhere` | bool | `false` | Declare that liblxc is already running under another owner; this module then installs nothing and `modules/containers` renders but does not materialise container configs. |
 | `nixlxc.host.materialisedBy` | null or str | `null` | Name the mechanism that installs rendered configs when `runtimeManagedElsewhere` is set; setting it suppresses the corresponding warning. |
 | `nixlxc.host.containersPath` | null or str | `null` (required) | The existing `lxcpath` directory; each container lives at `<containersPath>/<name>/`. Required whenever `enable` or `runtimeManagedElsewhere` is set. |
+| `nixlxc.host.clxcPackage` | null or package | `null` | Optional `clxc` package providing `bin/clxc` (`clxc guard` / `clxc materialize`). Required when a container sets `hooks.useClxcGuard`, or has non-empty `devices.dynamic` while this repository owns the runtime. |
 
 ### `nixlxc.containers`
 
@@ -62,8 +63,10 @@ option itself; every other row is relative to `nixlxc.containers.<name>`.
 | `capabilities.drop` | list of str | `[ ]` | Capabilities dropped from the container (`lxc.cap.drop`), without the `CAP_` prefix. |
 | `autodev` | bool | `false` | Mount and populate a fresh tmpfs `/dev` at every start (`lxc.autodev = 1`). |
 | `hooks.preStart` | null or str | `null` | Absolute host path to an executable run before the container starts (`lxc.hook.pre-start`). |
+| `hooks.useClxcGuard` | bool | `false` | Wire `clxc` from `nixlxc.host.clxcPackage` as `lxc.hook.pre-start`; mutually exclusive with `hooks.preStart`. |
 | `devices.denyAll` | bool | `false` | Emit `lxc.cgroup2.devices.deny = a` before the allow list. |
 | `devices.allow` | list of str | `[ ]` | cgroup2 device rules in `<type> <major>:<minor> <perms>` form. |
+| `devices.dynamic` | list of submodule | `[ ]` | Dynamic device markers (`path` under `/dev/`, `perms` subset of `rwm`) rendered as `# nixlxc.dynamic-device` comments after the allow list; requires `devices.denyAll`. |
 | `mounts` | list of submodule | `[ ]` | General `lxc.mount.entry` lines for hardware and other stated-outright mounts. |
 | `mounts.*.source` | str | required | Host path, or filesystem name for a virtual mount. |
 | `mounts.*.target` | str | required | Container-relative target path. |
@@ -77,8 +80,9 @@ option itself; every other row is relative to `nixlxc.containers.<name>`.
 container's `.config` text. It emits `lxc.uts.name`, `lxc.arch`, `lxc.rootfs.path =
 dir:<rootfsPath>`, `lxc.init.cmd`, the pre-start hook, network interfaces, dropped
 capabilities, `lxc.autodev`, `lxc.mount.auto`, seccomp and AppArmor settings, the
-deny-then-allow device policy, idmap lines, memory and CPU limits, `lxc.start.auto` in both
-directions, delivered mounts, general mount entries, and `extraConfig`.
+deny-then-allow device policy with any `# nixlxc.dynamic-device` markers after it, idmap
+lines, memory and CPU limits, `lxc.start.auto` in both directions, delivered mounts,
+general mount entries, and `extraConfig`.
 
 For every entry in `nixlxc.containers`, `modules/containers` publishes the rendered text at
 `environment.etc."nixlxc/containers/<name>.config"`. Unless
@@ -87,6 +91,14 @@ For every entry in `nixlxc.containers`, `modules/containers` publishes the rende
 `<containersPath>/<name>/config`. The oneshot is ordered after `local-fs.target` and
 before `lxc.service`, and is wanted by `multi-user.target` and `lxc.service`. It writes
 only that one file; it never touches `<containersPath>/<name>/rootfs`.
+
+When `nixlxc.host.clxcPackage` is set, a container may set `hooks.useClxcGuard = true`
+to wire that `clxc` binary directly as `lxc.hook.pre-start` (liblxc passes the container
+name as argv[1], which `clxc` accepts for its pre-start guard). A container with
+non-empty `devices.dynamic` is materialised by `clxc materialize` instead of the plain
+`install -Dm0644` copy, resolving each marker to an exact cgroup2 device rule before
+start; under `runtimeManagedElsewhere` the external owner performs that resolution and
+`clxcPackage` may stay `null`.
 
 With `nixlxc.host.runtimeManagedElsewhere = true`, the module publishes the rendered file
 but does not install it, and emits an evaluation warning unless
@@ -114,6 +126,11 @@ Evaluation fails, by name, when:
 - a container is declared with neither runtime owner set;
 - a container's `rootfs.path` is unset;
 - a `devices.allow` entry is `"a"` or `"a *:*"`;
+- both `hooks.useClxcGuard` and `hooks.preStart` are set for one container;
+- `hooks.useClxcGuard` is set without `nixlxc.host.clxcPackage`;
+- `devices.dynamic` is non-empty without `devices.denyAll = true`, a path outside `/dev/`
+  or with whitespace, perms outside `[rwm]+`, a duplicate path, or (while this repository
+  owns the runtime) without `nixlxc.host.clxcPackage`;
 - a `deliver` name does not resolve while `nixstorage.delivery` is composed;
 - an `idmap.base` name does not resolve, whether or not `nixiam` is composed;
 - `nixhost.environments.<name>.kind` is declared and is not `"lxc"`.
@@ -169,8 +186,8 @@ Importing `nixosModules.containers` alone is not sufficient: it reads
 | `nixosModules.containers` | The container-definition module (`modules/containers`). |
 | `nixosModules.default` | A module importing both of the above. |
 | `lib.mkContainerConfig` | The pure rendering function from `lib/lxc-config.nix`, usable without a NixOS evaluation. |
-| `checks.x86_64-linux.eval-tests` | 59 evaluation-time checks through real `lib.nixosSystem` composition. |
-| `checks.x86_64-linux.config-render-tests` | 26 pure unit checks against `lib/lxc-config.nix`, with no NixOS evaluation. |
+| `checks.x86_64-linux.eval-tests` | 71 evaluation-time checks through real `lib.nixosSystem` composition. |
+| `checks.x86_64-linux.config-render-tests` | 32 pure unit checks against `lib/lxc-config.nix`, with no NixOS evaluation. |
 | `formatter.x86_64-linux` | `nixfmt-rfc-style`. |
 
 The flake declares no `packages`, `homeManagerModules`, or `systemManagerModules`
@@ -180,7 +197,7 @@ outputs. `checks` and `formatter` are defined for `x86_64-linux` only.
 
 `checks.x86_64-linux.eval-tests` composes real NixOS systems with the real sibling modules
 (`nixstorage` delivery and disks, `nixiam` posix, `nixhost`) and checks both the passing
-and failing directions. Its 59 cases cover:
+and failing directions. Its 71 cases cover:
 
 - host-only evaluation, the external-runtime mode, and host requirements (`lxc.enable`,
   `lxcpath`, the enabled `lxc.service`, and the absence of apply services on a host-only

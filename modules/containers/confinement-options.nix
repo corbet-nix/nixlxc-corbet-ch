@@ -202,6 +202,17 @@
     '';
   };
 
+  hooks.useClxcGuard = lib.mkOption {
+    type = lib.types.bool;
+    default = false;
+    description = ''
+      Wire `clxc` (from `nixlxc.host.clxcPackage`) directly as `lxc.hook.pre-start`.
+      liblxc invokes the hook with the container name as argv[1], which `clxc` accepts
+      directly for its pre-start mount and device guard. Mutually exclusive with setting
+      `hooks.preStart` explicitly, and requires `nixlxc.host.clxcPackage != null`.
+    '';
+  };
+
   devices = {
     denyAll = lib.mkOption {
       type = lib.types.bool;
@@ -244,6 +255,32 @@
         right to create a node, never to open one. That is what `autodev` needs to populate a
         fresh `/dev`, and it weakens nothing, because a node created for a major the container
         may not open is still unopenable.
+      '';
+    };
+
+    dynamic = lib.mkOption {
+      type = lib.types.listOf (
+        lib.types.submodule {
+          options = {
+            path = lib.mkOption {
+              type = lib.types.str;
+              example = "/dev/kfd";
+              description = "Absolute host device path under `/dev/` resolved at materialisation time by `clxc materialize`.";
+            };
+            perms = lib.mkOption {
+              type = lib.types.str;
+              example = "rwm";
+              description = "cgroup2 device permissions, non-empty subset of `r`, `w`, `m`.";
+            };
+          };
+        }
+      );
+      default = [ ];
+      description = ''
+        Dynamic device entries rendered as `# nixlxc.dynamic-device = <path> <perms>` markers
+        immediately after `devices.allow` (requiring `devices.denyAll = true`). Resolved to
+        exact `lxc.cgroup2.devices.allow = <c|b> <major>:<minor> <perms>` rules by
+        `clxc materialize` before container start.
       '';
     };
   };

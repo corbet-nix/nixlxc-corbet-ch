@@ -20,6 +20,22 @@
 }:
 
 let
+  effectiveHooksFor =
+    name:
+    let
+      h = cfg.${name}.hooks;
+    in
+    {
+      preStart =
+        if h.useClxcGuard then
+          if config.nixlxc.host.clxcPackage != null then
+            lib.getExe' config.nixlxc.host.clxcPackage "clxc"
+          else
+            "/unset-clxc-package"
+        else
+          h.preStart;
+    };
+
   # ── EVAL SAFETY, same discipline as nixvm's own modules/guests: `rootfs.path` has NO safe
   # default (see its own option doc), which means its
   # value can legitimately be `null` while NixOS is still forcing `config` on the way to
@@ -52,7 +68,7 @@ let
       network = cfg.${name}.network;
       capsDrop = cfg.${name}.capabilities.drop;
       autodev = cfg.${name}.autodev;
-      hooks = cfg.${name}.hooks;
+      hooks = effectiveHooksFor name;
       devices = cfg.${name}.devices;
       entries = cfg.${name}.mounts;
 
@@ -64,5 +80,10 @@ let
     };
 in
 {
-  inherit renderedConfigFor effectiveRootfsPath effectiveContainersPath;
+  inherit
+    renderedConfigFor
+    effectiveRootfsPath
+    effectiveContainersPath
+    effectiveHooksFor
+    ;
 }

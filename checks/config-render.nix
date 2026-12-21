@@ -507,4 +507,112 @@ in
   (check "config-render/name-interpolated" (lib.hasInfix "lxc.uts.name = unit-test-container" (
     render { }
   )) "rendered: ${render { }}")
+
+  (check "config-render/dynamic-devices-render-after-deny-and-allows"
+    (
+      let
+        r = render {
+          devices = {
+            denyAll = true;
+            allow = [ "c 1:3 rwm" ];
+            dynamic = [
+              {
+                path = "/dev/kfd";
+                perms = "rwm";
+              }
+            ];
+          };
+        };
+        parts = lib.splitString "lxc.cgroup2.devices.deny = a" r;
+        afterDeny = lib.elemAt parts 1;
+        # The marker must come AFTER the allow lines, not merely after the deny:
+        # split the tail on the allow line and require the marker in its second half.
+        afterAllow = lib.splitString "lxc.cgroup2.devices.allow = c 1:3 rwm" afterDeny;
+      in
+      lib.length parts == 2
+      && lib.length afterAllow == 2
+      && lib.hasInfix "# nixlxc.dynamic-device = /dev/kfd rwm" (lib.elemAt afterAllow 1)
+    )
+    "rendered: ${
+      render {
+        devices = {
+          denyAll = true;
+          allow = [ "c 1:3 rwm" ];
+          dynamic = [
+            {
+              path = "/dev/kfd";
+              perms = "rwm";
+            }
+          ];
+        };
+      }
+    }"
+  )
+
+  (check "config-render/empty-dynamic-devices-renders-no-marker" (
+    !(lib.hasInfix "# nixlxc.dynamic-device" (render { }))
+    && !(lib.hasInfix "# nixlxc.dynamic-device" (render {
+      devices = {
+        denyAll = true;
+        allow = [ "c 1:3 rwm" ];
+        dynamic = [ ];
+      };
+    }))
+  ) "rendered: ${render { }}")
+
+  (check "config-render/dynamic-device-without-deny-all-throws" (renderThrows {
+    devices = {
+      denyAll = false;
+      allow = [ ];
+      dynamic = [
+        {
+          path = "/dev/kfd";
+          perms = "rwm";
+        }
+      ];
+    };
+  }) "devices.dynamic requires devices.denyAll = true")
+
+  (check "config-render/dynamic-device-outside-dev-throws" (renderThrows {
+    devices = {
+      denyAll = true;
+      allow = [ ];
+      dynamic = [
+        {
+          path = "/var/kfd";
+          perms = "rwm";
+        }
+      ];
+    };
+  }) "devices.dynamic path must be a single /dev/ path without whitespace")
+
+  (check "config-render/dynamic-device-bad-perms-throws" (renderThrows {
+    devices = {
+      denyAll = true;
+      allow = [ ];
+      dynamic = [
+        {
+          path = "/dev/kfd";
+          perms = "x";
+        }
+      ];
+    };
+  }) "devices.dynamic perms must be a non-empty subset of r, w, m")
+
+  (check "config-render/dynamic-device-duplicate-path-throws" (renderThrows {
+    devices = {
+      denyAll = true;
+      allow = [ ];
+      dynamic = [
+        {
+          path = "/dev/kfd";
+          perms = "rwm";
+        }
+        {
+          path = "/dev/kfd";
+          perms = "rw";
+        }
+      ];
+    };
+  }) "duplicate devices.dynamic entry")
 ]

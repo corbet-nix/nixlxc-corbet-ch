@@ -151,6 +151,19 @@ let
       ;
   };
 
+  evalClxc = import ./eval-clxc.nix {
+    inherit pkgs lib;
+    inherit (fixtures)
+      check
+      evalNixos
+      buildFails
+      failsWith
+      configText
+      baseHost
+      externalRuntimeHost
+      ;
+  };
+
   evalFactWiring = import ./eval-fact-wiring.nix {
     inherit lib;
     inherit (fixtures)
@@ -183,6 +196,7 @@ in
         ++ evalContainer
         ++ evalDeliver
         ++ evalIdmap
+        ++ evalClxc
         ++ evalFactWiring;
 
       failed = builtins.filter (r: !r.ok) results;

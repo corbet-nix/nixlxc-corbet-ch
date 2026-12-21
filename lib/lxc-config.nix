@@ -169,10 +169,32 @@ let
   # to choose.
   deviceLines =
     devices:
-    lib.concatStringsSep "\n" (
-      lib.optional (devices.denyAll or false) "lxc.cgroup2.devices.deny = a"
-      ++ map (a: "lxc.cgroup2.devices.allow = ${a}") (devices.allow or [ ])
-    );
+    let
+      dynamic = devices.dynamic or [ ];
+      paths = map (d: d.path) dynamic;
+    in
+    if dynamic != [ ] && !(devices.denyAll or false) then
+      throw "nixlxc: devices.dynamic requires devices.denyAll = true"
+    else if
+      lib.any (
+        d:
+        !(lib.hasPrefix "/dev/" d.path)
+        || lib.hasInfix " " d.path
+        || lib.hasInfix "\t" d.path
+        || lib.hasInfix "\n" d.path
+      ) dynamic
+    then
+      throw "nixlxc: devices.dynamic path must start with /dev/ and must be a single /dev/ path without whitespace"
+    else if lib.any (d: builtins.match "[rwm]+" d.perms == null) dynamic then
+      throw "nixlxc: devices.dynamic perms must match [rwm]+ (a non-empty subset of r, w, m)"
+    else if lib.length paths != lib.length (lib.unique paths) then
+      throw "nixlxc: duplicate devices.dynamic path (duplicate devices.dynamic entry)"
+    else
+      lib.concatStringsSep "\n" (
+        lib.optional (devices.denyAll or false) "lxc.cgroup2.devices.deny = a"
+        ++ map (a: "lxc.cgroup2.devices.allow = ${a}") (devices.allow or [ ])
+        ++ map (d: "# nixlxc.dynamic-device = ${d.path} ${d.perms}") dynamic
+      );
 
   # Confinement, both omittable and both meaning something when omitted. liblxc 7.0.0 ships a
   # seccomp profile for privileged containers in its own `common.conf`; a container that
@@ -215,6 +237,7 @@ in
       devices ? {
         denyAll = false;
         allow = [ ];
+        dynamic = [ ];
       },
       entries ? [ ],
       # Confinement. The defaults are liblxc 7.0.0's own (`share/lxc/config/common.conf`)

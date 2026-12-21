@@ -130,6 +130,17 @@ in
       '';
     };
 
+    clxcPackage = lib.mkOption {
+      type = lib.types.nullOr lib.types.package;
+      default = null;
+      description = ''
+        Optional `clxc` package (providing `bin/clxc` with `clxc guard` and `clxc materialize`).
+        Required when any container sets `hooks.useClxcGuard = true`, or when `devices.dynamic`
+        is non-empty and this repository owns the runtime (`!runtimeManagedElsewhere`).
+        Left `null` by default so callers that do not use `clxc` need no extra package input.
+      '';
+    };
+
     containersPath = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;

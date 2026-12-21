@@ -134,7 +134,7 @@ let
     inherit (idmap) resolvedIdmapFor;
     inherit (envelope) effectiveMemoryMiB effectiveCpuCores effectiveContainersPath;
   };
-  inherit (render) renderedConfigFor effectiveContainersPath;
+  inherit (render) renderedConfigFor effectiveContainersPath effectiveHooksFor;
 
   # Every fact-probe's warnings, folded into the one list `config.warnings` below expects. Only
   # a genuinely COMPOSED-but-unresolved sibling (state "unresolved") ever contributes here --
@@ -234,6 +234,61 @@ in
         }
       ) cfg
     )
+    ++ lib.concatLists (
+      lib.mapAttrsToList (
+        name: c:
+        lib.optional (c.hooks.useClxcGuard && c.hooks.preStart != null) {
+          assertion = false;
+          message = "nixlxc: container `${name}` sets both hooks.useClxcGuard and hooks.preStart are set -- they are mutually exclusive";
+        }
+        ++ lib.optional (c.hooks.useClxcGuard && config.nixlxc.host.clxcPackage == null) {
+          assertion = false;
+          message = "nixlxc: container `${name}` sets hooks.useClxcGuard requires nixlxc.host.clxcPackage != null (hooks.useClxcGuard requires nixlxc.host.clxcPackage)";
+        }
+        ++ lib.optional (c.devices.dynamic != [ ] && !c.devices.denyAll) {
+          assertion = false;
+          message = "nixlxc: container `${name}` devices.dynamic requires devices.denyAll = true";
+        }
+        ++
+          lib.optional
+            (lib.any (
+              d:
+              !(lib.hasPrefix "/dev/" d.path)
+              || lib.hasInfix " " d.path
+              || lib.hasInfix "\t" d.path
+              || lib.hasInfix "\n" d.path
+            ) c.devices.dynamic)
+            {
+              assertion = false;
+              message = "nixlxc: container `${name}` devices.dynamic path must start with /dev/ and contain no whitespace";
+            }
+        ++ lib.optional (lib.any (d: builtins.match "[rwm]+" d.perms == null) c.devices.dynamic) {
+          assertion = false;
+          message = "nixlxc: container `${name}` devices.dynamic perms must match [rwm]+";
+        }
+        ++
+          lib.optional
+            (
+              lib.length (map (d: d.path) c.devices.dynamic)
+              != lib.length (lib.unique (map (d: d.path) c.devices.dynamic))
+            )
+            {
+              assertion = false;
+              message = "nixlxc: container `${name}` has a duplicate devices.dynamic path";
+            }
+        ++
+          lib.optional
+            (
+              c.devices.dynamic != [ ]
+              && !config.nixlxc.host.runtimeManagedElsewhere
+              && config.nixlxc.host.clxcPackage == null
+            )
+            {
+              assertion = false;
+              message = "nixlxc: container `${name}` devices.dynamic requires nixlxc.host.clxcPackage when nixlxc manages the runtime";
+            }
+      ) cfg
+    )
     ++ requiredFieldAssertions
     ++ deliverAssertions
     ++ idmapAssertions
@@ -300,7 +355,14 @@ in
     # (infra's own consumer does it as an ExecStartPre in the very unit that starts the container,
     # which is the one ordering that cannot race).
     systemd.services = lib.optionalAttrs (!config.nixlxc.host.runtimeManagedElsewhere) (
-      lib.mapAttrs' (name: _: {
+      let
+        clxcBin =
+          if config.nixlxc.host.clxcPackage != null then
+            lib.getExe' config.nixlxc.host.clxcPackage "clxc"
+          else
+            "/unset-clxc-package";
+      in
+      lib.mapAttrs' (name: c: {
         name = "nixlxc-container-${name}-apply";
         value = {
           description = "Materialize the nixlxc container '${name}' config at its lxcpath location";
@@ -318,11 +380,19 @@ in
           # this-container-only side effect is not the same kind of thing nixvm's own SCOPE
           # block warns hosts away from creating (a bridge, a storage pool -- shared
           # infrastructure with other claimants).
-          script = ''
-            ${lib.getExe' pkgs.coreutils "install"} -Dm0644 \
-              /etc/nixlxc/containers/${name}.config \
-              ${effectiveContainersPath}/${name}/config
-          '';
+          script =
+            if c.devices.dynamic != [ ] then
+              ''
+                ${clxcBin} materialize \
+                  /etc/nixlxc/containers/${name}.config \
+                  ${effectiveContainersPath}/${name}/config
+              ''
+            else
+              ''
+                ${lib.getExe' pkgs.coreutils "install"} -Dm0644 \
+                  /etc/nixlxc/containers/${name}.config \
+                  ${effectiveContainersPath}/${name}/config
+              '';
         };
       }) cfg
     );
