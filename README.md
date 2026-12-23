@@ -219,8 +219,9 @@ Importing `nixosModules.containers` alone is not sufficient: it reads
 | `nixosModules.containers` | The container-definition module (`modules/containers`). |
 | `nixosModules.default` | A module importing both of the above. |
 | `lib.mkContainerConfig` | The pure rendering function from `lib/lxc-config.nix`, usable without a NixOS evaluation. |
+| `lib.lxcMounts` | Categories (`source`, `home`) under a home directory inside a container, plus stated binds, as `mounts` entries; which categories a container takes is the caller's decision. |
 | `checks.x86_64-linux.eval-tests` | 82 evaluation-time checks through real `lib.nixosSystem` composition. |
-| `checks.x86_64-linux.config-render-tests` | 32 pure unit checks against `lib/lxc-config.nix`, with no NixOS evaluation. |
+| `checks.x86_64-linux.config-render-tests` | 33 pure unit checks against `lib/lxc-config.nix`, with no NixOS evaluation. |
 | `formatter.x86_64-linux` | `nixfmt-rfc-style`. |
 
 The flake declares no `packages`, `homeManagerModules`, or `systemManagerModules`

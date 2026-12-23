@@ -96,6 +96,10 @@
       # without composing a full NixOS system -- same reasoning nixvm exposes `lib.mkDomainXML`.
       lib.mkContainerConfig = (import ./lib/lxc-config.nix { inherit lib; }).mkContainerConfig;
 
+      # Categories under a home directory inside a container, as `nixlxc.containers.<name>.mounts`
+      # entries (see lib/lxc-config.nix).
+      lib.lxcMounts = (import ./lib/lxc-config.nix { inherit lib; }).lxcMounts;
+
       checks = forAllSystems (
         system:
         import ./checks {

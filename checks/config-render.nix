@@ -615,4 +615,44 @@ in
       ];
     };
   }) "duplicate devices.dynamic entry")
+
+  # ── lib.lxcMounts ─────────────────────────────────────────────────────────────────
+  (
+    let
+      got = lxcConfigLib.lxcMounts {
+        home = "/home/example";
+        categories = {
+          a = {
+            source = "/pool/work";
+            home = "work";
+          };
+          b = {
+            source = "/pool/media";
+            home = "media";
+          };
+        };
+        binds = [
+          {
+            source = "/pool/extra";
+            target = "extra/one";
+          }
+        ];
+      };
+      entry = source: target: {
+        inherit source target;
+        fsType = "none";
+        options = [
+          "rbind"
+          "create=dir"
+        ];
+      };
+    in
+    check "config-render/lxc-mounts-under-home-by-leaf-then-binds" (
+      got == [
+        (entry "/pool/media" "home/example/media")
+        (entry "/pool/work" "home/example/work")
+        (entry "/pool/extra" "extra/one")
+      ]
+    ) "got: ${builtins.toJSON got}"
+  )
 ]

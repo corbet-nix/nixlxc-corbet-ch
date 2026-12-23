@@ -51,6 +51,32 @@ let
   # mountpoint inside the rootfs itself; this module never touches the rootfs directly.
   mountLine = m: "lxc.mount.entry = ${m.source} ${rel m.target} none rbind,create=dir 0 0";
 
+  # -- Categories under a home directory, as `entries` --------------------------------------------
+  # The typed form `nixlxc.containers.<name>.mounts` takes, for a delivery `deliver` cannot express:
+  # categories under a home directory inside the container rather than at its root, and further host
+  # paths at stated targets. Which categories a container takes is the caller's decision, so every
+  # category passed in is mounted, ordered by its `home` leaf; `binds` follow in the order given.
+  lxcMounts =
+    {
+      home,
+      categories,
+      binds ? [ ],
+    }:
+    let
+      entry = source: target: {
+        inherit source target;
+        fsType = "none";
+        options = [
+          "rbind"
+          "create=dir"
+        ];
+      };
+    in
+    map (c: entry c.source "${rel home}/${c.home}") (
+      lib.sort (a: b: a.home < b.home) (lib.attrValues categories)
+    )
+    ++ map (b: entry b.source b.target) binds;
+
   # A single contiguous range starting at container-side uid/gid 0 -- the common
   # "unprivileged container" shape (matches LXC/LXD's own default subordinate-id convention).
   # Multiple discontiguous ranges are real liblxc capability this first cut does not model;
@@ -214,6 +240,8 @@ let
     );
 in
 {
+  inherit lxcMounts;
+
   mkContainerConfig =
     {
       name,
